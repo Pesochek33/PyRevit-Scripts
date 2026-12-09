@@ -1,0 +1,5 @@
+title: Create Floors
+tooltip: Create floors from selected Rooms. Click the main button for Manual Offset, or use the arrow to choose Floor Type Parameter.
+layout:
+  - By Manual Offset
+  - By Type Parameter

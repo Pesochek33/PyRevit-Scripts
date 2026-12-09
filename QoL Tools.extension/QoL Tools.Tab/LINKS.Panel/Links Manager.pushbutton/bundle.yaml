@@ -1,0 +1,5 @@
+title: Links Manager
+tooltip: Lets you setup links on selected sheet.
+
+engine:
+  automate: false

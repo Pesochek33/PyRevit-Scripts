@@ -1,0 +1,5 @@
+title: Views Align
+tooltip: Aligns selected views and titles vertically or horizontally with set gap.
+
+engine:
+  automate: false

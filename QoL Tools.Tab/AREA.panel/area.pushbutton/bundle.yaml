@@ -1,0 +1,5 @@
+title: Area Boundary
+tooltip: Creates merged area boundary from selected views.
+
+engine:
+  automate: false

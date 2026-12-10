@@ -1,43 +1,60 @@
 # -*- coding: utf-8 -*-
 """
-Apartment Area Boundary Generator - Linked Rooms
-Revit 2025 / pyRevit / IronPython 2.7 compatible
+Apartment Area Boundary Generator - LINKED ROOMS v2
+Revit 2025 / pyRevit / IronPython 2.7
 
-Workflow:
-1. Open the HOST Area Plan where the Area Boundaries should be created.
-2. Run this command.
-3. Pick all Rooms belonging to ONE apartment in ONE linked model instance.
-4. The command merges the selected Rooms into one perimeter contour.
-5. It creates Area Boundary Lines in the host model and places one Area.
+SOURCE:
+    Rooms in one selected Revit link instance.
 
-Boundary rules:
-- Shared boundary between two selected Rooms: removed (internal apartment wall).
-- Wall shared with an unselected Room: offset to the wall's overall centreline.
-- Exterior wall with no neighboring Room: offset toward the far side of the core,
-  measured from the selected Room's finish boundary, capped at 250 mm.
-- Non-wall boundaries (e.g. Room Separation Lines): kept at their existing position.
+OUTPUT:
+    Area Boundary Lines and optionally one Area in the active HOST Area Plan.
 
-Important:
-- No Apartment ID or other parameters are read or written.
-- Run once per apartment. Selecting two touching apartments in one run will merge
-  them because there is no parameter or other identifier to distinguish them.
-- The source linked model is read-only; all created elements belong to the host.
-- Existing Area Boundaries are never deleted or modified.
+WORKFLOW:
+    1. Open the host Area Plan where the boundaries should be created.
+    2. Run this command.
+    3. Pick all Rooms belonging to ONE apartment in ONE linked model instance.
+    4. The script offsets each selected Room boundary according to adjacent walls.
+    5. It unions the room footprints in 2D and creates the resulting outer contour
+       (plus any interior void loops) in the host Area Plan.
+
+BOUNDARY RULES:
+    - Any wall with a neighboring Room: wall overall centreline.
+      This assigns half of the wall thickness to each side.
+    - Wall with no neighboring Room: far/core-outer face measured from the Room
+      finish boundary, capped at 250 mm.
+    - Room Separation Lines / non-wall boundaries: existing position.
+    - All selected Rooms are unioned. No Room parameters or Model Group names
+      are read. Run once per apartment.
+
+NOTES:
+    - Linked model remains read-only. All output is created in the host model.
+    - Existing Area Boundary Lines are never deleted or modified.
+    - Uses WPF planar geometry union (PresentationCore/WindowsBase) to handle
+      multiple Room loops and junctions. Curves are flattened to line segments
+      at a small tolerance for the Boolean union.
 """
 
 from pyrevit import revit, DB, forms, script
 from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectType
 from Autodesk.Revit.Exceptions import OperationCanceledException
 
+import clr
+clr.AddReference("PresentationCore")
+clr.AddReference("WindowsBase")
+from System.Windows import Point as WpfPoint
+from System.Windows.Media import PathGeometry, PathFigure, PolyLineSegment
+from System.Windows.Media import Geometry, GeometryCombineMode, FillRule, ToleranceType
+
 
 # ============================================================
-# USER SETTINGS
+# SETTINGS
 # ============================================================
 
-MAX_EXTERIOR_OFFSET_MM = 250.0   # Maximum offset from Room finish boundary
-MAX_JOIN_GAP_MM = 500.0          # Maximum gap bridged at offset wall corners
-MIN_CONNECTOR_MM = 1.0           # Gaps smaller than this are left to Revit tolerance
-CREATE_AREA = True               # Place one Area inside the generated contour
+MAX_EXTERIOR_CORE_OFFSET_MM = 250.0
+GEOMETRY_TOLERANCE_MM = 2.0       # tolerance used by the planar union
+MIN_OUTPUT_SEGMENT_MM = 1.0       # ignore tiny output fragments
+MAX_MITER_MM = 1200.0             # maximum corner extension for line-line joins
+CREATE_AREA = True
 WARN_IF_VIEW_NOT_EMPTY = True
 
 
@@ -56,7 +73,13 @@ def mm_to_internal(value):
     )
 
 
-def element_id_key(element_id):
+def internal_to_mm(value):
+    return DB.UnitUtils.ConvertFromInternalUnits(
+        float(value), DB.UnitTypeId.Millimeters
+    )
+
+
+def id_key(element_id):
     if element_id is None:
         return None
     try:
@@ -72,7 +95,7 @@ def room_phase_key(room):
     try:
         parameter = room.get_Parameter(DB.BuiltInParameter.ROOM_PHASE)
         if parameter and parameter.HasValue:
-            return element_id_key(parameter.AsElementId())
+            return id_key(parameter.AsElementId())
     except:
         pass
     return None
@@ -91,7 +114,7 @@ def get_room_location_point(room):
 def safe_boundary_segments(room, boundary_options):
     try:
         return room.GetBoundarySegments(boundary_options)
-    except Exception:
+    except:
         return None
 
 
@@ -99,30 +122,10 @@ def curve_midpoint(curve):
     return curve.Evaluate(0.5, True)
 
 
-def point_signature(point, precision=5):
-    return (
-        round(point.X, precision),
-        round(point.Y, precision),
-        round(point.Z, precision)
-    )
-
-
-def curve_signature(curve):
-    p0 = point_signature(curve.GetEndPoint(0))
-    p1 = point_signature(curve.GetEndPoint(1))
-    pm = point_signature(curve_midpoint(curve))
-    ends = sorted([p0, p1])
-    return (ends[0], ends[1], pm)
-
-
-def transform_curve_to_host_level(curve, link_transform, host_elevation):
-    """Transform linked curve into host coordinates and project it to host Area Plan."""
-    transformed = curve.CreateTransformed(link_transform)
-    dz = host_elevation - transformed.GetEndPoint(0).Z
-    if abs(dz) > 1e-8:
-        move = DB.Transform.CreateTranslation(DB.XYZ(0, 0, dz))
-        transformed = transformed.CreateTransformed(move)
-    return transformed
+def point_distance_xy(a, b):
+    dx = a.X - b.X
+    dy = a.Y - b.Y
+    return (dx * dx + dy * dy) ** 0.5
 
 
 def transform_point_to_host_level(point, link_transform, host_elevation):
@@ -144,11 +147,9 @@ class LinkedRoomSelectionFilter(ISelectionFilter):
             link_instance = doc.GetElement(reference.ElementId)
             if not isinstance(link_instance, DB.RevitLinkInstance):
                 return False
-
             linked_doc = link_instance.GetLinkDocument()
             if linked_doc is None:
                 return False
-
             linked_element = linked_doc.GetElement(reference.LinkedElementId)
             return isinstance(linked_element, DB.Architecture.Room)
         except:
@@ -168,14 +169,11 @@ def pick_linked_rooms():
     if not references:
         return None, None, None
 
-    link_instance_ids = set(
-        element_id_key(reference.ElementId) for reference in references
-    )
-
-    if len(link_instance_ids) != 1:
+    link_ids = set(id_key(ref.ElementId) for ref in references)
+    if len(link_ids) != 1:
         forms.alert(
-            "Please select Rooms from one linked model instance only.\n\n"
-            "Run the tool separately for each linked model instance."
+            "Select Rooms from one linked model instance only.\n\n"
+            "Run the tool separately for each linked instance."
         )
         return None, None, None
 
@@ -189,18 +187,17 @@ def pick_linked_rooms():
         forms.alert("The selected Revit link is unloaded or unavailable.")
         return None, None, None
 
-    selected_rooms = {}
-
+    selected = {}
     for reference in references:
         room = linked_doc.GetElement(reference.LinkedElementId)
         if isinstance(room, DB.Architecture.Room):
-            selected_rooms[element_id_key(room.Id)] = room
+            selected[id_key(room.Id)] = room
 
-    if not selected_rooms:
+    if not selected:
         forms.alert("No linked Rooms were selected.")
         return None, None, None
 
-    return link_instance, linked_doc, list(selected_rooms.values())
+    return link_instance, linked_doc, list(selected.values())
 
 
 # ============================================================
@@ -209,19 +206,15 @@ def pick_linked_rooms():
 
 def get_active_area_plan():
     view = doc.ActiveView
-
     if not isinstance(view, DB.ViewPlan) or view.ViewType != DB.ViewType.AreaPlan:
         forms.alert(
             "Open the HOST Area Plan where you want the boundaries created, "
-            "then run the tool again.\n\n"
-            "The active Area Plan is used as the output view."
+            "then run the tool again."
         )
         return None
-
     if view.GenLevel is None:
         forms.alert("The active Area Plan has no associated Level.")
         return None
-
     return view
 
 
@@ -235,7 +228,6 @@ def warn_if_area_plan_has_content(area_plan):
         .WhereElementIsNotElementType()
         .ToElements()
     )
-
     existing_areas = list(
         DB.FilteredElementCollector(doc, area_plan.Id)
         .OfCategory(DB.BuiltInCategory.OST_Areas)
@@ -247,23 +239,20 @@ def warn_if_area_plan_has_content(area_plan):
         return True
 
     return forms.alert(
-        "The active Area Plan already contains:"
-        "\nArea Boundary Lines: {}"
-        "\nAreas: {}"
-        "\n\nThe tool will ADD new boundaries and will NOT delete or modify existing elements."
-        "\nContinue?".format(len(existing_lines), len(existing_areas)),
-        yes=True,
-        no=True
+        "The active Area Plan already contains:\n"
+        "Area Boundary Lines: {}\nAreas: {}\n\n"
+        "The script will ADD new boundaries and will NOT delete or modify existing elements.\n"
+        "Continue?".format(len(existing_lines), len(existing_areas)),
+        yes=True, no=True
     )
 
 
 # ============================================================
-# SOURCE ROOM SET / ADJACENCY
+# SOURCE ROOMS / ADJACENCY
 # ============================================================
 
 def get_linked_level_rooms(linked_doc, source_level_id, source_phase_id):
-    rooms = []
-
+    result = []
     collector = (
         DB.FilteredElementCollector(linked_doc)
         .OfCategory(DB.BuiltInCategory.OST_Rooms)
@@ -273,46 +262,36 @@ def get_linked_level_rooms(linked_doc, source_level_id, source_phase_id):
     for room in collector:
         if not isinstance(room, DB.Architecture.Room):
             continue
-
-        if room.LevelId != source_level_id:
+        if room.LevelId != source_level_id or room.Area <= 0:
             continue
-
-        if room.Area <= 0:
+        if source_phase_id is not None and room_phase_key(room) != source_phase_id:
             continue
+        result.append(room)
 
-        if source_phase_id is not None:
-            if room_phase_key(room) != source_phase_id:
-                continue
-
-        rooms.append(room)
-
-    return rooms
+    return result
 
 
 def build_boundary_adjacency(rooms, boundary_options):
-    """Map each boundary-producing element to the Rooms that use it."""
+    """Map boundary element ID -> all linked Room IDs using that boundary."""
     adjacency = {}
 
     for room in rooms:
-        room_key = element_id_key(room.Id)
+        room_key = id_key(room.Id)
         loops = safe_boundary_segments(room, boundary_options)
-
         if not loops:
             continue
 
         for loop in loops:
             for segment in loop:
-                key = element_id_key(segment.ElementId)
-                if key is None:
-                    continue
-
-                adjacency.setdefault(key, set()).add(room_key)
+                key = id_key(segment.ElementId)
+                if key is not None:
+                    adjacency.setdefault(key, set()).add(room_key)
 
     return adjacency
 
 
 # ============================================================
-# WALL CORE / WALL CENTRELINE OFFSETS
+# WALL OFFSET CALCULATIONS
 # ============================================================
 
 def get_wall_width(wall):
@@ -322,7 +301,6 @@ def get_wall_width(wall):
             return width
     except:
         pass
-
     try:
         wall_type = wall.Document.GetElement(wall.GetTypeId())
         width = wall_type.Width
@@ -330,26 +308,21 @@ def get_wall_width(wall):
             return width
     except:
         pass
-
     return None
 
 
 def get_exterior_core_offset(wall, room_point, warnings):
     """
-    Distance from Room finish boundary to the far/exterior surface of the wall core.
-    The result is capped at MAX_EXTERIOR_OFFSET_MM.
-
-    Revit CompoundStructure layers are read from exterior to interior.
-    Wall.Orientation is used to determine which side contains the selected Room.
+    Offset from Room finish boundary to the far surface of the wall core.
+    It is capped at 250 mm from the Room finish boundary.
     """
-    max_offset = mm_to_internal(MAX_EXTERIOR_OFFSET_MM)
+    maximum = mm_to_internal(MAX_EXTERIOR_CORE_OFFSET_MM)
 
     try:
         wall_type = wall.Document.GetElement(wall.GetTypeId())
         compound = wall_type.GetCompoundStructure()
-
         if compound is None:
-            raise Exception("Wall type has no CompoundStructure")
+            raise Exception("Wall type has no compound structure")
 
         layers = list(compound.GetLayers())
         first_core = compound.GetFirstCoreLayerIndex()
@@ -358,288 +331,411 @@ def get_exterior_core_offset(wall, room_point, warnings):
         if first_core < 0 or last_core < first_core or last_core >= len(layers):
             raise Exception("Wall type has no valid core layer range")
 
-        core_width = sum(
-            layers[index].Width
-            for index in range(first_core, last_core + 1)
-        )
-
-        exterior_finish = sum(
-            layers[index].Width for index in range(0, first_core)
-        )
-
-        interior_finish = sum(
-            layers[index].Width for index in range(last_core + 1, len(layers))
-        )
+        core_width = sum(layers[i].Width for i in range(first_core, last_core + 1))
+        exterior_finish = sum(layers[i].Width for i in range(0, first_core))
+        interior_finish = sum(layers[i].Width for i in range(last_core + 1, len(layers)))
 
         location = wall.Location
         if not isinstance(location, DB.LocationCurve):
             raise Exception("Wall has no LocationCurve")
 
-        wall_midpoint = curve_midpoint(location.Curve)
-        room_vector = room_point - wall_midpoint
+        wall_mid = curve_midpoint(location.Curve)
+        room_vector = room_point - wall_mid
         exterior_normal = wall.Orientation
+        room_on_exterior_side = room_vector.DotProduct(exterior_normal) > 0
 
-        # Positive dot product means the Room is on the wall's exterior side.
-        room_is_on_exterior_side = room_vector.DotProduct(exterior_normal) > 0
-
-        if room_is_on_exterior_side:
-            room_side_finish = exterior_finish
-        else:
-            room_side_finish = interior_finish
-
-        # From the Room finish face, cross the Room-side finish layers and
-        # the full core to reach the far surface of the core.
-        distance = room_side_finish + core_width
-
-        if distance <= 1e-7:
-            raise Exception("Calculated core offset is zero")
-
-        return min(distance, max_offset)
+        room_side_finish = exterior_finish if room_on_exterior_side else interior_finish
+        offset = room_side_finish + core_width
+        return min(offset, maximum)
 
     except Exception as ex:
-        # Fallback when core layers cannot be read: use the available wall width,
-        # capped at 250 mm. The report identifies these walls for review.
         width = get_wall_width(wall)
         if width is None:
             warnings.append(
-                "Wall {}: could not read core structure; boundary kept at Room finish face."
-                .format(element_id_key(wall.Id))
+                "Wall {}: could not calculate core offset ({}); finish boundary retained."
+                .format(id_key(wall.Id), ex)
             )
             return 0.0
 
         warnings.append(
-            "Wall {}: core offset could not be calculated ({}); used capped half-wall fallback."
-            .format(element_id_key(wall.Id), ex)
+            "Wall {}: core layers unavailable ({}); fallback to wall width capped at 250 mm."
+            .format(id_key(wall.Id), ex)
         )
-        return min(width / 2.0, max_offset)
+        return min(width, maximum)
 
 
 def offset_curve_away_from_room(curve, distance, room_point):
-    """Offset a boundary curve toward the wall side, away from the Room point."""
     if distance <= 1e-7:
         return curve
 
     positive = curve.CreateOffset(distance, DB.XYZ.BasisZ)
     negative = curve.CreateOffset(-distance, DB.XYZ.BasisZ)
 
-    positive_mid = curve_midpoint(positive)
-    negative_mid = curve_midpoint(negative)
+    positive_distance = curve_midpoint(positive).DistanceTo(room_point)
+    negative_distance = curve_midpoint(negative).DistanceTo(room_point)
 
-    positive_distance = positive_mid.DistanceTo(room_point)
-    negative_distance = negative_mid.DistanceTo(room_point)
-
-    if positive_distance >= negative_distance:
-        return positive
-
-    return negative
+    return positive if positive_distance >= negative_distance else negative
 
 
 # ============================================================
-# CONTOUR RECONSTRUCTION
+# OFFSET ROOM LOOPS
 # ============================================================
 
-def assemble_one_closed_contour(curves):
-    """Order perimeter curves and bridge small corner gaps into one closed loop."""
-    if not curves:
-        return None, "No perimeter curves were found."
+def line_line_intersection(line_a, line_b):
+    """2D infinite-line intersection, returned at the common boundary Z."""
+    a0 = line_a.GetEndPoint(0)
+    a1 = line_a.GetEndPoint(1)
+    b0 = line_b.GetEndPoint(0)
+    b1 = line_b.GetEndPoint(1)
 
-    # Remove duplicated curves (can occur with coincident room separators).
-    unique = []
-    signatures = set()
+    rx = a1.X - a0.X
+    ry = a1.Y - a0.Y
+    sx = b1.X - b0.X
+    sy = b1.Y - b0.Y
 
-    for curve in curves:
-        try:
-            key = curve_signature(curve)
-        except:
-            continue
+    denominator = rx * sy - ry * sx
+    if abs(denominator) < 1e-10:
+        return None
 
-        if key in signatures:
-            continue
+    qpx = b0.X - a0.X
+    qpy = b0.Y - a0.Y
+    t = (qpx * sy - qpy * sx) / denominator
 
-        signatures.add(key)
-        unique.append(curve)
+    return DB.XYZ(a0.X + t * rx, a0.Y + t * ry, a0.Z)
 
-    if not unique:
-        return None, "No usable perimeter curves were found."
 
-    remaining = list(unique)
-    remaining.sort(key=lambda item: item.Length, reverse=True)
+def average_points(a, b):
+    return DB.XYZ(
+        (a.X + b.X) / 2.0,
+        (a.Y + b.Y) / 2.0,
+        (a.Z + b.Z) / 2.0
+    )
 
-    first = remaining.pop(0)
-    ordered = [first]
 
-    start_point = first.GetEndPoint(0)
-    current_end = first.GetEndPoint(1)
+def get_join_point(previous_offset, current_offset, original_joint):
+    """Miter two offset lines when safe; otherwise bevel with a midpoint join."""
+    p_end = previous_offset.GetEndPoint(1)
+    c_start = current_offset.GetEndPoint(0)
 
-    max_gap = mm_to_internal(MAX_JOIN_GAP_MM)
-    connector_min = mm_to_internal(MIN_CONNECTOR_MM)
+    if isinstance(previous_offset, DB.Line) and isinstance(current_offset, DB.Line):
+        intersection = line_line_intersection(previous_offset, current_offset)
+        if intersection is not None:
+            limit = mm_to_internal(MAX_MITER_MM)
+            if (intersection.DistanceTo(original_joint) <= limit and
+                    intersection.DistanceTo(p_end) <= limit and
+                    intersection.DistanceTo(c_start) <= limit):
+                return intersection
 
-    while remaining:
-        best_index = None
-        best_curve = None
-        best_start = None
-        best_distance = None
+    return average_points(p_end, c_start)
 
-        for index, candidate in enumerate(remaining):
-            p0 = candidate.GetEndPoint(0)
-            p1 = candidate.GetEndPoint(1)
 
-            d0 = current_end.DistanceTo(p0)
-            d1 = current_end.DistanceTo(p1)
+def clean_xy_points(points):
+    cleaned = []
+    tolerance = mm_to_internal(0.1)
 
-            if d0 <= d1:
-                distance = d0
-                oriented = candidate
-                candidate_start = p0
+    for point in points:
+        p = DB.XYZ(point.X, point.Y, point.Z)
+        if not cleaned or point_distance_xy(cleaned[-1], p) > tolerance:
+            cleaned.append(p)
+
+    if len(cleaned) > 1 and point_distance_xy(cleaned[0], cleaned[-1]) <= tolerance:
+        cleaned.pop()
+
+    return cleaned
+
+
+def offset_room_loop_to_points(room, loop, linked_doc, adjacency, room_seed, warnings):
+    original_curves = []
+    offset_curves = []
+
+    room_key = id_key(room.Id)
+
+    for segment in loop:
+        curve = segment.GetCurve()
+        original_curves.append(curve)
+
+        segment_key = id_key(segment.ElementId)
+        neighbors = set(adjacency.get(segment_key, set()))
+        neighbors.discard(room_key)
+
+        boundary_element = None
+        if segment.ElementId != DB.ElementId.InvalidElementId:
+            boundary_element = linked_doc.GetElement(segment.ElementId)
+
+        offset_distance = 0.0
+
+        if isinstance(boundary_element, DB.Wall):
+            if neighbors:
+                # Any Room on the opposite side -> overall wall centreline.
+                wall_width = get_wall_width(boundary_element)
+                if wall_width is None:
+                    warnings.append(
+                        "Wall {}: width unavailable; Room finish boundary retained."
+                        .format(id_key(boundary_element.Id))
+                    )
+                    offset_distance = 0.0
+                else:
+                    offset_distance = wall_width / 2.0
             else:
-                distance = d1
-                oriented = candidate.CreateReversed()
-                candidate_start = p1
-
-            if best_distance is None or distance < best_distance:
-                best_index = index
-                best_curve = oriented
-                best_start = candidate_start
-                best_distance = distance
-
-        if best_distance is None or best_distance > max_gap:
-            return None, (
-                "Perimeter contains disconnected geometry or a gap larger than {} mm."
-                .format(MAX_JOIN_GAP_MM)
-            )
-
-        if best_distance >= connector_min:
-            ordered.append(
-                DB.Line.CreateBound(current_end, best_start)
-            )
-
-        ordered.append(best_curve)
-        current_end = best_curve.GetEndPoint(1)
-        remaining.pop(best_index)
-
-    closing_gap = current_end.DistanceTo(start_point)
-
-    if closing_gap > max_gap:
-        return None, (
-            "The final contour did not close. Closing gap: {:.1f} mm."
-            .format(DB.UnitUtils.ConvertFromInternalUnits(
-                closing_gap, DB.UnitTypeId.Millimeters
-            ))
-        )
-
-    if closing_gap >= connector_min:
-        ordered.append(DB.Line.CreateBound(current_end, start_point))
-
-    return ordered, None
-
-
-# ============================================================
-# BUILD SELECTED APARTMENT PERIMETER
-# ============================================================
-
-def build_selected_apartment_contour(
-        linked_doc,
-        selected_rooms,
-        all_level_rooms,
-        boundary_options,
-        adjacency,
-        selected_room_keys):
-
-    perimeter_curves = []
-    warnings = []
-    room_seed_points = []
-
-    for room in selected_rooms:
-        room_point = get_room_location_point(room)
-
-        if room_point is None:
-            warnings.append(
-                "Room {} has no LocationPoint; it was skipped."
-                .format(room.Number)
-            )
-            continue
-
-        room_seed_points.append(room_point)
-        room_key = element_id_key(room.Id)
-        loops = safe_boundary_segments(room, boundary_options)
-
-        if not loops:
-            warnings.append(
-                "Room {} has no closed boundary; it was skipped."
-                .format(room.Number)
-            )
-            continue
-
-        for loop in loops:
-            for segment in loop:
-                curve = segment.GetCurve()
-                segment_element_id = segment.ElementId
-                segment_key = element_id_key(segment_element_id)
-
-                # Determine all other Rooms that use this boundary element.
-                neighboring_room_keys = set()
-                if segment_key in adjacency:
-                    neighboring_room_keys = set(adjacency[segment_key])
-                    neighboring_room_keys.discard(room_key)
-
-                selected_neighbors = neighboring_room_keys.intersection(
-                    selected_room_keys
+                # No neighboring Room -> far/core-outer face, capped at 250 mm.
+                offset_distance = get_exterior_core_offset(
+                    boundary_element, room_seed, warnings
                 )
 
-                # A wall between two selected Rooms is internal to this
-                # apartment: remove the boundary completely.
-                if selected_neighbors:
-                    continue
+        try:
+            offset_curve = offset_curve_away_from_room(
+                curve, offset_distance, room_seed
+            )
+        except Exception as ex:
+            warnings.append(
+                "Room {}: boundary offset failed ({}); original boundary retained."
+                .format(room.Number, ex)
+            )
+            offset_curve = curve
 
-                boundary_element = None
-                if segment_element_id != DB.ElementId.InvalidElementId:
-                    boundary_element = linked_doc.GetElement(segment_element_id)
+        offset_curves.append(offset_curve)
 
-                if isinstance(boundary_element, DB.Wall):
-                    if neighboring_room_keys:
-                        # Another Room exists on the other side. Split the
-                        # wall thickness equally at its overall centreline.
-                        wall_width = get_wall_width(boundary_element)
-                        if wall_width is None:
-                            warnings.append(
-                                "Wall {}: width unavailable; Room finish boundary retained."
-                                .format(element_id_key(boundary_element.Id))
-                            )
-                            offset_distance = 0.0
-                        else:
-                            offset_distance = wall_width / 2.0
-                    else:
-                        # No neighboring Room: move to far side of the core,
-                        # but never more than 250 mm from the Room finish face.
-                        offset_distance = get_exterior_core_offset(
-                            boundary_element, room_point, warnings
-                        )
+    if not offset_curves:
+        return None
 
-                    try:
-                        curve = offset_curve_away_from_room(
-                            curve, offset_distance, room_point
-                        )
-                    except Exception as ex:
-                        warnings.append(
-                            "Wall {}: offset failed ({}); Room finish boundary retained."
-                            .format(element_id_key(boundary_element.Id), ex)
-                        )
+    # The Room boundary segments are already in loop order. Resolve each corner
+    # between consecutive offset curves instead of greedily joining unrelated edges.
+    join_points = []
+    count = len(offset_curves)
 
-                # Non-wall boundaries, including Room Separation Lines,
-                # remain exactly where Revit reports the Room boundary.
-                perimeter_curves.append(curve)
+    for i in range(count):
+        previous_index = (i - 1) % count
+        original_joint = original_curves[i].GetEndPoint(0)
+        join = get_join_point(
+            offset_curves[previous_index],
+            offset_curves[i],
+            original_joint
+        )
+        join_points.append(join)
 
-    if not perimeter_curves:
-        return None, None, warnings, "No usable perimeter curves were collected."
+    polygon_points = []
 
-    contour, contour_error = assemble_one_closed_contour(perimeter_curves)
-    if contour_error:
-        return None, None, warnings, contour_error
+    for i, curve in enumerate(offset_curves):
+        start_join = join_points[i]
+        end_join = join_points[(i + 1) % count]
 
-    # Use the first selected Room's insertion point as the Area placement point.
-    seed = room_seed_points[0] if room_seed_points else None
+        if isinstance(curve, DB.Line):
+            polygon_points.append(start_join)
+            polygon_points.append(end_join)
+        else:
+            polygon_points.append(start_join)
+            try:
+                tessellated = list(curve.Tessellate())
+                for point in tessellated[1:-1]:
+                    polygon_points.append(point)
+            except:
+                pass
+            polygon_points.append(end_join)
 
-    return contour, seed, warnings, None
+    polygon_points = clean_xy_points(polygon_points)
+    if len(polygon_points) < 3:
+        return None
+
+    return polygon_points
+
+
+# ============================================================
+# WPF PLANAR GEOMETRY UNION
+# ============================================================
+
+def room_geometry_from_loops(room, linked_doc, adjacency, origin_x, origin_y, warnings):
+    seed = get_room_location_point(room)
+    if seed is None:
+        warnings.append("Room {} has no LocationPoint and was skipped.".format(room.Number))
+        return None
+
+    boundary_options = DB.SpatialElementBoundaryOptions()
+    boundary_options.SpatialElementBoundaryLocation = DB.SpatialElementBoundaryLocation.Finish
+    loops = safe_boundary_segments(room, boundary_options)
+
+    if not loops:
+        warnings.append("Room {} has no closed boundary and was skipped.".format(room.Number))
+        return None
+
+    path = PathGeometry()
+    path.FillRule = FillRule.EvenOdd
+
+    for loop in loops:
+        points = offset_room_loop_to_points(
+            room, loop, linked_doc, adjacency, seed, warnings
+        )
+        if not points or len(points) < 3:
+            continue
+
+        figure = PathFigure()
+        figure.StartPoint = WpfPoint(points[0].X - origin_x, points[0].Y - origin_y)
+        figure.IsClosed = True
+        figure.IsFilled = True
+
+        polyline = PolyLineSegment()
+        for point in points[1:]:
+            polyline.Points.Add(WpfPoint(point.X - origin_x, point.Y - origin_y))
+
+        figure.Segments.Add(polyline)
+        path.Figures.Add(figure)
+
+    if path.Figures.Count == 0:
+        return None
+
+    return path
+
+
+def geometry_union_for_rooms(rooms, linked_doc, adjacency, warnings):
+    first_seed = get_room_location_point(rooms[0])
+    if first_seed is None:
+        return None, None, "The first selected Room has no location point."
+
+    # Translate geometry near the origin to improve WPF numerical stability
+    # when Revit models use large shared coordinates.
+    origin_x = first_seed.X
+    origin_y = first_seed.Y
+
+    union_geometry = None
+
+    for room in rooms:
+        room_geometry = room_geometry_from_loops(
+            room, linked_doc, adjacency, origin_x, origin_y, warnings
+        )
+
+        if room_geometry is None:
+            continue
+
+        if union_geometry is None:
+            union_geometry = room_geometry
+        else:
+            union_geometry = Geometry.Combine(
+                union_geometry,
+                room_geometry,
+                GeometryCombineMode.Union,
+                None,
+                mm_to_internal(GEOMETRY_TOLERANCE_MM),
+                ToleranceType.Absolute
+            )
+
+    if union_geometry is None:
+        return None, None, "No valid closed Room footprints were available for union."
+
+    return union_geometry, (origin_x, origin_y, first_seed.Z), None
+
+
+def extract_flattened_rings(union_geometry):
+    tolerance = mm_to_internal(GEOMETRY_TOLERANCE_MM)
+    flattened = union_geometry.GetFlattenedPathGeometry(
+        tolerance, ToleranceType.Absolute
+    )
+
+    rings = []
+    for figure in flattened.Figures:
+        points = [figure.StartPoint]
+
+        for segment in figure.Segments:
+            # Flattened PathGeometry normally contains PolyLineSegment and/or LineSegment.
+            if hasattr(segment, "Points"):
+                for point in segment.Points:
+                    points.append(point)
+            elif hasattr(segment, "Point"):
+                points.append(segment.Point)
+
+        cleaned = []
+        for point in points:
+            if not cleaned:
+                cleaned.append(point)
+            else:
+                dx = point.X - cleaned[-1].X
+                dy = point.Y - cleaned[-1].Y
+                if (dx * dx + dy * dy) ** 0.5 > mm_to_internal(0.1):
+                    cleaned.append(point)
+
+        if len(cleaned) > 1:
+            dx = cleaned[0].X - cleaned[-1].X
+            dy = cleaned[0].Y - cleaned[-1].Y
+            if (dx * dx + dy * dy) ** 0.5 <= mm_to_internal(0.1):
+                cleaned.pop()
+
+        if len(cleaned) >= 3 and figure.IsClosed:
+            rings.append(cleaned)
+
+    return rings
+
+
+def ring_area(ring):
+    area = 0.0
+    count = len(ring)
+    for i in range(count):
+        p1 = ring[i]
+        p2 = ring[(i + 1) % count]
+        area += p1.X * p2.Y - p2.X * p1.Y
+    return abs(area) / 2.0
+
+
+def point_in_ring(point, ring):
+    x = point.X
+    y = point.Y
+    inside = False
+    j = len(ring) - 1
+
+    for i in range(len(ring)):
+        xi, yi = ring[i].X, ring[i].Y
+        xj, yj = ring[j].X, ring[j].Y
+
+        intersects = ((yi > y) != (yj > y))
+        if intersects:
+            x_cross = (xj - xi) * (y - yi) / (yj - yi) + xi
+            if x < x_cross:
+                inside = not inside
+        j = i
+
+    return inside
+
+
+def classify_outer_rings(rings):
+    """Return number of top-level disconnected filled components."""
+    areas = [ring_area(ring) for ring in rings]
+    outer_count = 0
+
+    for i, ring in enumerate(rings):
+        test_point = ring[0]
+        containers = 0
+
+        for j, other in enumerate(rings):
+            if i == j or areas[j] <= areas[i]:
+                continue
+            if point_in_ring(test_point, other):
+                containers += 1
+
+        if containers % 2 == 0:
+            outer_count += 1
+
+    return outer_count
+
+
+def rings_to_link_curves(rings, origin_data):
+    origin_x, origin_y, z = origin_data
+    result = []
+    minimum_length = mm_to_internal(MIN_OUTPUT_SEGMENT_MM)
+
+    for ring in rings:
+        points = []
+        for point in ring:
+            points.append(DB.XYZ(
+                point.X + origin_x,
+                point.Y + origin_y,
+                z
+            ))
+
+        for i in range(len(points)):
+            start = points[i]
+            end = points[(i + 1) % len(points)]
+            if start.DistanceTo(end) < minimum_length:
+                continue
+            result.append(DB.Line.CreateBound(start, end))
+
+    return result
 
 
 # ============================================================
@@ -657,61 +753,66 @@ link_instance, linked_doc, selected_rooms = pick_linked_rooms()
 if not selected_rooms:
     script.exit()
 
-# All selected Rooms must be on the same linked Level and Phase.
 source_level_id = selected_rooms[0].LevelId
 source_phase_id = room_phase_key(selected_rooms[0])
 
 for room in selected_rooms:
     if room.LevelId != source_level_id:
-        forms.alert(
-            "Selected Rooms belong to different Levels in the linked model.\n\n"
-            "Select one apartment on one Level at a time."
-        )
+        forms.alert("Select Rooms from one linked Level at a time.")
         script.exit()
-
     if room_phase_key(room) != source_phase_id:
-        forms.alert(
-            "Selected Rooms belong to different Phases in the linked model.\n\n"
-            "Select Rooms from one Phase at a time."
-        )
+        forms.alert("Select Rooms from one linked Phase at a time.")
         script.exit()
-
-selected_room_keys = set(
-    element_id_key(room.Id) for room in selected_rooms
-)
 
 boundary_options = DB.SpatialElementBoundaryOptions()
-boundary_options.SpatialElementBoundaryLocation = (
-    DB.SpatialElementBoundaryLocation.Finish
-)
+boundary_options.SpatialElementBoundaryLocation = DB.SpatialElementBoundaryLocation.Finish
 
 all_level_rooms = get_linked_level_rooms(
     linked_doc, source_level_id, source_phase_id
 )
+adjacency = build_boundary_adjacency(all_level_rooms, boundary_options)
 
-adjacency = build_boundary_adjacency(
-    all_level_rooms, boundary_options
+warnings = []
+union_geometry, origin_data, union_error = geometry_union_for_rooms(
+    selected_rooms, linked_doc, adjacency, warnings
 )
 
-contour, source_seed, warnings, contour_error = build_selected_apartment_contour(
-    linked_doc,
-    selected_rooms,
-    all_level_rooms,
-    boundary_options,
-    adjacency,
-    selected_room_keys
-)
-
-if contour_error:
-    message = "Could not create one closed apartment contour.\n\n{}".format(
-        contour_error
-    )
+if union_error:
+    message = "Could not calculate the selected Room footprint union.\n\n{}".format(union_error)
     if warnings:
         message += "\n\nWarnings:\n" + "\n".join(warnings)
     forms.alert(message, title="Apartment Area Boundary Generator")
     script.exit()
 
-# Transform the output geometry from link coordinates to host coordinates.
+try:
+    rings = extract_flattened_rings(union_geometry)
+except Exception as ex:
+    forms.alert(
+        "The planar union could not be converted to boundary curves.\n\n{}".format(ex),
+        title="Apartment Area Boundary Generator"
+    )
+    script.exit()
+
+if not rings:
+    forms.alert("The union returned no closed contours.")
+    script.exit()
+
+outer_count = classify_outer_rings(rings)
+if outer_count != 1:
+    forms.alert(
+        "The selected Rooms create {} disconnected filled regions.\n\n"
+        "Select all Rooms belonging to one connected apartment, and avoid selecting "
+        "separate wings or detached spaces in the same run.".format(outer_count),
+        title="Apartment Area Boundary Generator"
+    )
+    script.exit()
+
+link_curves = rings_to_link_curves(rings, origin_data)
+if not link_curves:
+    forms.alert("No usable boundary curves were produced.")
+    script.exit()
+
+# Transform output from link coordinates into the host Area Plan plane.
 try:
     link_transform = link_instance.GetTotalTransform()
 except:
@@ -719,20 +820,24 @@ except:
 
 host_level = area_plan.GenLevel
 host_elevation = host_level.Elevation
-
 host_curves = []
-for curve in contour:
-    host_curves.append(
-        transform_curve_to_host_level(
-            curve, link_transform, host_elevation
-        )
-    )
 
-host_seed = transform_point_to_host_level(
+for curve in link_curves:
+    transformed = curve.CreateTransformed(link_transform)
+    dz = host_elevation - transformed.GetEndPoint(0).Z
+    if abs(dz) > 1e-8:
+        transformed = transformed.CreateTransformed(
+            DB.Transform.CreateTranslation(DB.XYZ(0, 0, dz))
+        )
+    host_curves.append(transformed)
+
+# Use the first selected Room's point as the Area insertion point.
+source_seed = get_room_location_point(selected_rooms[0])
+link_seed_host = transform_point_to_host_level(
     source_seed, link_transform, host_elevation
 )
 
-# Create Area Boundary Lines in HOST document. The linked document is never modified.
+# Create Area Boundary Lines in HOST document. Linked document is read-only.
 transaction = DB.Transaction(
     doc, "Create Apartment Area Boundaries from Linked Rooms"
 )
@@ -750,11 +855,7 @@ try:
     sketch_plane = DB.SketchPlane.Create(doc, plane)
 
     for curve in host_curves:
-        doc.Create.NewAreaBoundaryLine(
-            sketch_plane,
-            curve,
-            area_plan
-        )
+        doc.Create.NewAreaBoundaryLine(sketch_plane, curve, area_plan)
         created_line_count += 1
 
     doc.Regenerate()
@@ -763,7 +864,7 @@ try:
         try:
             area = doc.Create.NewArea(
                 area_plan,
-                DB.UV(host_seed.X, host_seed.Y)
+                DB.UV(link_seed_host.X, link_seed_host.Y)
             )
             if area is not None:
                 area_created = True
@@ -782,15 +883,17 @@ except Exception as ex:
     )
     script.exit()
 
+
 # ============================================================
 # REPORT
 # ============================================================
 
 message = (
-    "APARTMENT AREA BOUNDARY GENERATOR\n\n"
+    "APARTMENT AREA BOUNDARY GENERATOR v2\n\n"
     "Source link: {}\n"
     "Selected Rooms: {}\n"
     "Output Area Plan: {}\n"
+    "Boundary loops: {}\n"
     "Area Boundary Lines created: {}\n"
     "Area created: {}\n"
     "Exterior offset cap: {} mm\n"
@@ -798,9 +901,10 @@ message = (
     link_instance.Name,
     len(selected_rooms),
     area_plan.Name,
+    len(rings),
     created_line_count,
     "Yes" if area_created else ("No" if CREATE_AREA else "Disabled"),
-    MAX_EXTERIOR_OFFSET_MM
+    MAX_EXTERIOR_CORE_OFFSET_MM
 )
 
 if area_error:
@@ -810,8 +914,8 @@ if warnings:
     message += "\nWARNINGS:\n" + "\n".join(warnings)
 
 message += (
-    "\n\nIMPORTANT: all selected Rooms were treated as ONE apartment. "
-    "Run separately for each apartment."
+    "\n\nAll selected Rooms were treated as ONE apartment. "
+    "No Room parameters or Model Group names were used."
 )
 
 forms.alert(
@@ -819,4 +923,3 @@ forms.alert(
     title="Apartment Area Boundary Generator",
     warn_icon=bool(warnings or area_error)
 )
-

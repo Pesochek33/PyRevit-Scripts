@@ -3,6 +3,8 @@
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
+$ExitCode = 0
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $Owner = "Pesochek33"
 $Repo = "PyRevit-Scripts"
@@ -141,9 +143,12 @@ catch {
     if (Test-Path -LiteralPath $BackupRoot) {
         Write-Host ("Backup may be available at: " + $BackupRoot) -ForegroundColor Yellow
     }
+    $ExitCode = 1
 }
 finally {
     if (Test-Path -LiteralPath $WorkRoot) {
         Remove-Item -LiteralPath $WorkRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
+
+exit $ExitCode

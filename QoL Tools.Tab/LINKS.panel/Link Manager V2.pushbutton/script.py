@@ -1,0 +1,1508 @@
+#! python3
+# -*- coding: utf-8 -*-
+"""Revit Link Tools (Link Manager + Link Transfer, two tabs)
+
+TAB 1 - LINK MANAGER: select project views, then show / hide each Revit link
+  and choose "By Host View" or a view of the linked model.
+TAB 2 - LINK TRANSFER: choose one source view and one or more target views,
+  then copy link display settings. The linked view / display mode is retained
+  on each target by default; transfer it from the source only when requested.
+
+In the target-view lists, click a checkbox or its view name to tick / untick;
+Ctrl-click / Shift-click select several rows without ticking. Ctrl+A selects
+all rows. The source-view list uses a single highlighted selection.
+
+Nothing is changed until you click Apply Changes (one undo step).
+"""
+
+__title__ = "Link\nTools"
+__author__ = ""
+
+import os
+import tempfile
+import traceback
+
+import clr
+clr.AddReference("RevitAPI")
+clr.AddReference("System.Windows.Forms")
+clr.AddReference("System.Drawing")
+
+from System.Collections.Generic import List
+from Autodesk.Revit.DB import (
+    FilteredElementCollector, View, ViewType,
+    RevitLinkInstance, LinkVisibility, RevitLinkGraphicsSettings,
+    ExternalFileUtils, ModelPathUtils, ElementId, Transaction, SubTransaction
+)
+from System.Windows.Forms import (
+    Form, Label, ComboBox, ComboBoxStyle, TextBox, Button, GroupBox,
+    AnchorStyles, FormStartPosition, FormBorderStyle, DialogResult, FlatStyle,
+    CheckBox, MessageBox, MessageBoxButtons, MessageBoxIcon, TabControl,
+    TabPage, ScrollBars, ListView, ListViewItem, ColumnHeaderStyle, ImageList,
+    ColorDepth, Keys, Control, MouseButtons, ListViewHitTestLocations,
+    TextRenderer, View as WinView
+)
+from System.Drawing import (
+    Point, Size, Font, FontStyle, Color, Bitmap, Graphics, Pen, SolidBrush)
+
+try:
+    from pyrevit import forms
+except Exception:
+    forms = None
+try:
+    from pyrevit import script
+    output = script.get_output()
+except Exception:
+    output = None
+
+APP_TITLE = "Revit Link Tools"
+doc = __revit__.ActiveUIDocument.Document
+active_view = __revit__.ActiveUIDocument.ActiveView
+
+
+def alert(message, title=APP_TITLE):
+    if forms is not None:
+        try:
+            forms.alert(message, title=title)
+            return
+        except Exception:
+            pass
+    MessageBox.Show(message, title, MessageBoxButtons.OK, MessageBoxIcon.Information)
+
+
+if doc.IsFamilyDocument:
+    alert("Open a project (not a family) and run again.")
+    raise SystemExit
+
+
+# ---------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------
+def element_id_value(element_id):
+    try:
+        return int(element_id.Value)
+    except Exception:
+        try:
+            return int(element_id.IntegerValue)
+        except Exception:
+            return -1
+
+
+def safe_text(value):
+    try:
+        return str(value)
+    except Exception:
+        return ""
+
+
+def enum_text(value):
+    try:
+        return value.ToString()
+    except Exception:
+        return safe_text(value)
+
+
+def has_view_template(view):
+    try:
+        return element_id_value(view.ViewTemplateId) != -1
+    except Exception:
+        return False
+
+
+def get_external_file_name(link_type_id):
+    try:
+        external_ref = ExternalFileUtils.GetExternalFileReference(doc, link_type_id)
+        model_path = external_ref.GetPath()
+        visible_path = ModelPathUtils.ConvertModelPathToUserVisiblePath(model_path)
+        if visible_path:
+            return str(visible_path).replace("\\", "/").split("/")[-1]
+    except Exception:
+        pass
+    return None
+
+
+def link_status_text(link_type):
+    try:
+        status = str(link_type.GetLinkedFileStatus())
+        if status != "Loaded":
+            return status
+    except Exception:
+        pass
+    return None
+
+
+def get_link_display_name(link_type, link_type_id, instances, instance_count):
+    file_name = get_external_file_name(link_type_id)
+    if not file_name:
+        for instance in instances:
+            try:
+                linked_doc = instance.GetLinkDocument()
+                if linked_doc is not None and linked_doc.Title:
+                    file_name = str(linked_doc.Title)
+                    break
+            except Exception:
+                pass
+    try:
+        type_name = str(link_type.Name)
+    except Exception:
+        type_name = "Revit Link"
+    if file_name:
+        if file_name.lower() == type_name.lower():
+            display_name = file_name
+        else:
+            display_name = "{}  |  {}".format(file_name, type_name)
+    else:
+        display_name = type_name
+    if instance_count > 1:
+        display_name += "  [{} instances]".format(instance_count)
+    status = link_status_text(link_type)
+    if status:
+        display_name += "  [{}]".format(status)
+    return display_name
+
+
+def get_view_display_name(view):
+    try:
+        label = "{}  |  {}".format(str(view.ViewType), view.Name)
+    except Exception:
+        label = safe_text(view.Name)
+    if has_view_template(view):
+        label += "  [T]"
+    return label
+
+
+def tokens_of(text):
+    try:
+        return [t for t in str(text or "").strip().lower().split() if t]
+    except Exception:
+        return []
+
+
+def matches_all(tokens, text):
+    text = text.lower()
+    return all(t in text for t in tokens)
+
+
+EXCLUDED_VIEW_TYPES = set([
+    "DrawingSheet", "Schedule", "ProjectBrowser", "SystemBrowser", "Internal",
+    "Undefined", "CostReport", "Legend", "DraftingView", "Report"
+])
+
+
+def is_linkable_view(view):
+    try:
+        if view is None or view.IsTemplate:
+            return False
+        return enum_text(view.ViewType) not in EXCLUDED_VIEW_TYPES
+    except Exception:
+        return False
+
+
+# ---------------------------------------------------------------------
+# Collect project views in a stable Project Browser-style order
+# ---------------------------------------------------------------------
+all_views_by_key = {}
+for _v in FilteredElementCollector(doc).OfClass(View).ToElements():
+    if is_linkable_view(_v):
+        all_views_by_key[element_id_value(_v.Id)] = _v
+
+# Revit's Project Browser organization can be customized per project. This
+# list groups views by ViewType first, then sorts each group by view name.
+view_records = sorted(
+    [{"key": k, "element": v,
+      "view_type": enum_text(v.ViewType),
+      "label": get_view_display_name(v)}
+     for k, v in all_views_by_key.items()],
+    key=lambda r: (r["view_type"].lower(), safe_text(r["element"].Name).lower(), r["key"]))
+
+# One row per link TYPE
+link_type_info = {}
+for instance in (FilteredElementCollector(doc).OfClass(RevitLinkInstance)
+                 .WhereElementIsNotElementType().ToElements()):
+    try:
+        type_id = instance.GetTypeId()
+        type_key = element_id_value(type_id)
+        link_type = doc.GetElement(type_id)
+        if link_type is None:
+            continue
+        info = link_type_info.setdefault(type_key, {
+            "element": link_type, "count": 0, "id": type_id, "instances": []})
+        info["count"] += 1
+        info["instances"].append(instance)
+    except Exception:
+        pass
+
+link_records = []
+for key, info in link_type_info.items():
+    linked_doc = None
+    for instance in info["instances"]:
+        try:
+            linked_doc = instance.GetLinkDocument()
+            if linked_doc is not None:
+                break
+        except Exception:
+            pass
+    linked_views = []
+    if linked_doc is not None:
+        try:
+            linked_views = [
+                v for v in FilteredElementCollector(linked_doc).OfClass(View).ToElements()
+                if not v.IsTemplate
+                and v.ViewType not in (ViewType.DrawingSheet, ViewType.Schedule)]
+            linked_views.sort(key=lambda v: (str(v.Name).lower(), str(v.ViewType).lower()))
+        except Exception:
+            linked_views = []
+    link_records.append({
+        "key": key, "id": info["id"], "element": info["element"],
+        "count": info["count"], "instances": info["instances"],
+        "linked_doc": linked_doc, "linked_views": linked_views,
+        "display": get_link_display_name(info["element"], info["id"],
+                                         info["instances"], info["count"]),
+    })
+link_records.sort(key=lambda x: x["display"].lower())
+link_record_by_key = {r["key"]: r for r in link_records}
+
+if not link_records:
+    alert("This project has no Revit links.")
+    raise SystemExit
+
+# ---------------------------------------------------------------------
+# Check lists: tick by clicking the box or the name, Ctrl/Shift select rows
+# ---------------------------------------------------------------------
+def make_state_images():
+    """0 = unticked, 1 = ticked, 2 = mixed."""
+    images = ImageList()
+    images.ImageSize = Size(16, 16)
+    images.ColorDepth = ColorDepth.Depth32Bit
+    for state in (0, 1, 2):
+        bmp = Bitmap(16, 16)
+        g = Graphics.FromImage(bmp)
+        g.Clear(Color.Transparent)
+        g.FillRectangle(SolidBrush(Color.White), 1, 1, 13, 13)
+        g.DrawRectangle(Pen(Color.FromArgb(70, 70, 70), 1.0), 1, 1, 13, 13)
+        if state == 1:
+            pen = Pen(Color.FromArgb(20, 90, 200), 2.0)
+            g.DrawLine(pen, 3, 8, 6, 11)
+            g.DrawLine(pen, 6, 11, 12, 4)
+        elif state == 2:
+            g.FillRectangle(SolidBrush(Color.FromArgb(20, 90, 200)), 4, 4, 7, 7)
+        g.Dispose()
+        images.Images.Add(bmp)
+    return images
+
+
+HIT_STATE = int(ListViewHitTestLocations.StateImage)
+HIT_TEXT = int(ListViewHitTestLocations.Label) | int(ListViewHitTestLocations.Image)
+MODIFIER_MASK = int(Keys.Control) | int(Keys.Shift)
+
+
+class CheckList(object):
+    """ListView with its own checkboxes (0/1, optionally 2 = mixed).
+    - click on the checkbox or the name: toggles it (all selected rows when
+      the clicked row is part of a multi-selection)
+    - Ctrl/Shift + click on the name: only selects (multi-select)
+    - Space toggles the selected rows, Ctrl+A selects all
+    - clicking empty space changes nothing
+    toggle_on_text=False: only the checkbox toggles, clicking the name just
+    selects the row (used for the links list).
+    on_change(indices, new_state) is called after a user toggle."""
+
+    def __init__(self, parent, x, y, w, h, anchor, on_change, toggle_on_text=True):
+        self.on_change = on_change
+        self.toggle_on_text = toggle_on_text
+        lv = ListView()
+        lv.Location = Point(x, y)
+        lv.Size = Size(w, h)
+        lv.Anchor = anchor
+        lv.View = WinView.Details
+        lv.HeaderStyle = getattr(ColumnHeaderStyle, "None")
+        lv.Columns.Add("", 600)
+        lv.MultiSelect = True
+        lv.FullRowSelect = False
+        lv.HideSelection = False
+        lv.CheckBoxes = False
+        lv.LabelEdit = False
+        lv.StateImageList = make_state_images()
+        lv.MouseDown += self._mouse_down
+        lv.KeyDown += self._key_down
+        parent.Controls.Add(lv)
+        self.lv = lv
+
+    def set_items(self, entries):
+        """entries: [(text, state)]"""
+        lv = self.lv
+        lv.BeginUpdate()
+        lv.Items.Clear()
+        widest = 0
+        for text, state in entries:
+            item = ListViewItem(text)
+            item.StateImageIndex = state
+            lv.Items.Add(item)
+            try:
+                widest = max(widest, TextRenderer.MeasureText(text, lv.Font).Width)
+            except Exception:
+                widest = max(widest, 7 * len(text))
+        lv.Columns[0].Width = max(widest + 40, lv.ClientSize.Width)
+        lv.EndUpdate()
+
+    def count(self):
+        return self.lv.Items.Count
+
+    def get_state(self, index):
+        return int(self.lv.Items[index].StateImageIndex)
+
+    def set_state(self, index, state):
+        self.lv.Items[index].StateImageIndex = state
+
+    def selected_indices(self):
+        return sorted(int(i) for i in self.lv.SelectedIndices)
+
+    def _toggle(self, indices, first):
+        new_state = 0 if self.get_state(first) == 1 else 1
+        for i in indices:
+            self.set_state(i, new_state)
+        self.on_change(indices, new_state)
+
+    def _mouse_down(self, sender, e):
+        if e.Button != MouseButtons.Left:
+            return
+        info = self.lv.HitTest(e.X, e.Y)
+        if info.Item is None:
+            return
+        where = int(info.Location)
+        on_box = (where & HIT_STATE) != 0
+        on_text = (where & HIT_TEXT) != 0
+        if not (on_box or (on_text and self.toggle_on_text)):
+            return
+        modifiers = int(Control.ModifierKeys) & MODIFIER_MASK
+        if modifiers and not on_box:
+            return                      # Ctrl/Shift on the name = select only
+        index = info.Item.Index
+        selected = self.selected_indices()
+        indices = selected if (index in selected and len(selected) > 1) else [index]
+        self._toggle(indices, index)
+
+    def _key_down(self, sender, e):
+        if e.KeyCode == Keys.Space:
+            selected = self.selected_indices()
+            if selected:
+                self._toggle(selected, selected[0])
+            e.Handled = True
+            e.SuppressKeyPress = True
+        elif e.Control and e.KeyCode == Keys.A:
+            for item in self.lv.Items:
+                item.Selected = True
+            e.Handled = True
+
+
+# ---------------------------------------------------------------------
+# Small UI helpers
+# ---------------------------------------------------------------------
+LEFT_ANCHOR = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left
+ALL_ANCHOR = (AnchorStyles.Top | AnchorStyles.Bottom
+              | AnchorStyles.Left | AnchorStyles.Right)
+BOTTOM_LEFT = AnchorStyles.Bottom | AnchorStyles.Left
+TOP_LR = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+
+
+def add(parent, control, x, y, w, h, anchor=None):
+    control.Location = Point(x, y)
+    control.Size = Size(w, h)
+    if anchor is not None:
+        control.Anchor = anchor
+    parent.Controls.Add(control)
+    return control
+
+
+def label(parent, text, x, y, w=300, h=20, bold=False, gray=False, anchor=None):
+    lab = Label()
+    lab.Text = text
+    if bold:
+        lab.Font = Font("Segoe UI", 9, FontStyle.Bold)
+    if gray:
+        lab.ForeColor = Color.DimGray
+    return add(parent, lab, x, y, w, h, anchor)
+
+
+def check_box(parent, text, x, y, checked=False):
+    """AutoSize: only the box and its text react to clicks, not the empty space."""
+    cb = CheckBox()
+    cb.Text = text
+    cb.AutoSize = True
+    cb.Checked = checked
+    cb.Location = Point(x, y)
+    parent.Controls.Add(cb)
+    return cb
+
+
+def button(parent, text, x, y, w, h=28, anchor=None):
+    b = Button()
+    b.Text = text
+    return add(parent, b, x, y, w, h, anchor)
+
+
+# ---------------------------------------------------------------------
+# Project-view pickers
+# ---------------------------------------------------------------------
+class TargetPicker(object):
+    """Searchable checklist containing every eligible project view."""
+    def __init__(self, parent, x, y, w, h, on_changed,
+                 title="Target Views", initial_keys=None):
+        self.on_changed = on_changed
+        self.title = title
+        self.checked_view_keys = set(initial_keys or [])
+        self.view_choices = []
+        self.views = []
+
+        self.group = add(parent, GroupBox(), x, y, w, h, ALL_ANCHOR)
+        self.group.Text = title
+        self.search = add(self.group, TextBox(), 10, 22, max(120, w - 178), 24, TOP_LR)
+        self.tick_button = button(self.group, "Tick all", w - 160, 20, 70, 26,
+                                  AnchorStyles.Top | AnchorStyles.Right)
+        self.clear_button = button(self.group, "Clear", w - 82, 20, 72, 26,
+                                   AnchorStyles.Top | AnchorStyles.Right)
+        self.view_list = CheckList(self.group, 10, 52, w - 20, h - 62,
+                                   ALL_ANCHOR, self._views_toggled)
+
+        self.search.TextChanged += (lambda sender, args: self.populate_views())
+        self.tick_button.Click += self._tick_all_listed
+        self.clear_button.Click += self._clear_all_listed
+
+    def layout(self, x, y, w, h):
+        self.group.Location = Point(x, y)
+        self.group.Size = Size(w, h)
+        self.search.Width = max(120, w - 178)
+        self.tick_button.Location = Point(w - 160, 20)
+        self.clear_button.Location = Point(w - 82, 20)
+        self.view_list.lv.Size = Size(w - 20, h - 62)
+
+    def populate_views(self):
+        tokens = tokens_of(self.search.Text)
+        self.view_choices = [r for r in view_records if matches_all(tokens, r["label"])]
+        self.view_list.set_items([
+            (record["label"], 1 if record["key"] in self.checked_view_keys else 0)
+            for record in self.view_choices])
+        self._recompute()
+
+    def _views_toggled(self, indices, new_state):
+        for i in indices:
+            if i < 0 or i >= len(self.view_choices):
+                continue
+            key = self.view_choices[i]["key"]
+            if new_state == 1:
+                self.checked_view_keys.add(key)
+            else:
+                self.checked_view_keys.discard(key)
+        self._recompute()
+
+    def _tick_all_listed(self, sender, args):
+        for record in self.view_choices:
+            self.checked_view_keys.add(record["key"])
+        self.populate_views()
+
+    def _clear_all_listed(self, sender, args):
+        for record in self.view_choices:
+            self.checked_view_keys.discard(record["key"])
+        self.populate_views()
+
+    def _recompute(self):
+        self.views = [all_views_by_key[r["key"]] for r in view_records
+                      if r["key"] in self.checked_view_keys
+                      and r["key"] in all_views_by_key]
+        self.group.Text = "{} - {} selected ({} shown)   [T] = view template".format(
+            self.title, len(self.views), len(self.view_choices))
+        self.on_changed()
+
+
+class SourceViewPicker(object):
+    """Single-select project-view list used to choose the transfer source."""
+    def __init__(self, parent, x, y, w, h, on_changed, initial_key=None):
+        self.on_changed = on_changed
+        self.initial_key = initial_key
+        self.view_choices = []
+        self.loading = False
+
+        self.group = add(parent, GroupBox(), x, y, w, h, ALL_ANCHOR)
+        self.group.Text = "Source View (choose one)"
+        self.search = add(self.group, TextBox(), 10, 22, w - 20, 24, TOP_LR)
+        self.view_list = ListView()
+        self.view_list.Location = Point(10, 52)
+        self.view_list.Size = Size(w - 20, h - 62)
+        self.view_list.Anchor = ALL_ANCHOR
+        self.view_list.View = WinView.Details
+        self.view_list.HeaderStyle = getattr(ColumnHeaderStyle, "None")
+        self.view_list.Columns.Add("", 600)
+        self.view_list.MultiSelect = False
+        self.view_list.FullRowSelect = True
+        self.view_list.HideSelection = False
+        self.view_list.CheckBoxes = False
+        self.view_list.LabelEdit = False
+        self.view_list.SelectedIndexChanged += self._selection_changed
+        self.group.Controls.Add(self.view_list)
+        self.search.TextChanged += (lambda sender, args: self.populate_views())
+
+    def layout(self, x, y, w, h):
+        self.group.Location = Point(x, y)
+        self.group.Size = Size(w, h)
+        self.search.Width = w - 20
+        self.view_list.Size = Size(w - 20, h - 62)
+
+    def selected_key(self):
+        try:
+            indices = list(self.view_list.SelectedIndices)
+            if indices:
+                index = int(indices[0])
+                if 0 <= index < len(self.view_choices):
+                    return self.view_choices[index]["key"]
+        except Exception:
+            pass
+        return None
+
+    def selected_view(self):
+        key = self.selected_key()
+        return all_views_by_key.get(key) if key is not None else None
+
+    def populate_views(self):
+        selected_key = self.selected_key()
+        if selected_key is None:
+            selected_key = self.initial_key
+        tokens = tokens_of(self.search.Text)
+        shown = [r for r in view_records if matches_all(tokens, r["label"])]
+        self.loading = True
+        self.view_list.BeginUpdate()
+        self.view_list.Items.Clear()
+        self.view_choices = shown
+        selected_index = -1
+        widest = 0
+        for i, record in enumerate(shown):
+            item = ListViewItem(record["label"])
+            self.view_list.Items.Add(item)
+            try:
+                widest = max(widest, TextRenderer.MeasureText(record["label"],
+                                                               self.view_list.Font).Width)
+            except Exception:
+                widest = max(widest, 7 * len(record["label"]))
+            if record["key"] == selected_key:
+                selected_index = i
+        if selected_index < 0 and shown:
+            selected_index = 0
+        if selected_index >= 0:
+            self.view_list.Items[selected_index].Selected = True
+            self.view_list.Items[selected_index].Focused = True
+            try:
+                self.view_list.EnsureVisible(selected_index)
+            except Exception:
+                pass
+        self.view_list.Columns[0].Width = max(widest + 30, self.view_list.ClientSize.Width)
+        self.view_list.EndUpdate()
+        self.loading = False
+        self.on_changed()
+
+    def _selection_changed(self, sender, args):
+        if not self.loading:
+            self.on_changed()
+
+
+# ---------------------------------------------------------------------
+# State (everything is queued until Apply)
+# pending[viewKey][linkKey] = (linkTypeId, visible)
+# pending_link_views[viewKey][linkKey] = (linkTypeId, mode, linkedViewId)
+# copy_ops = [ {source_key, link_keys, target_keys, transfer_linked, copy_hidden, text} ]
+# ---------------------------------------------------------------------
+pending = {}
+pending_link_views = {}
+copy_ops = []
+current_link_keys = []
+current_link_view_choices = []
+link_label_to_key = {}
+suppress = {"link_combo": False}
+
+
+def pending_count():
+    return (sum(len(v) for v in pending.values())
+            + sum(len(v) for v in pending_link_views.values())
+            + len(copy_ops))
+
+
+# ---------------------------------------------------------------------
+# Dialog frame
+# ---------------------------------------------------------------------
+form = Form()
+form.Text = APP_TITLE
+form.StartPosition = FormStartPosition.CenterScreen
+form.FormBorderStyle = FormBorderStyle.Sizable
+form.MinimizeBox = False
+form.MaximizeBox = True
+form.ClientSize = Size(1260, 820)
+form.MinimumSize = Size(1180, 760)
+form.BackColor = Color.White
+form.Font = Font("Segoe UI", 9)
+
+tabs = add(form, TabControl(), 8, 8, 1244, 690, ALL_ANCHOR)
+tab_vis = TabPage()
+tab_vis.Text = "Link Manager (show / hide links per view)"
+tab_vis.BackColor = Color.White
+tab_copy = TabPage()
+tab_copy.Text = "Link Transfer (source view -> target views)"
+tab_copy.BackColor = Color.White
+tabs.TabPages.Add(tab_vis)
+tabs.TabPages.Add(tab_copy)
+
+status_label = add(form, Label(), 14, 704, 1232, 40,
+                   AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right)
+status_label.Text = "Select one or more project views to manage their Revit links."
+pending_label = add(form, Label(), 14, 770, 800, 24, BOTTOM_LEFT)
+pending_label.Text = "No pending changes."
+pending_label.Font = Font("Segoe UI", 9, FontStyle.Bold)
+cancel_button = button(form, "Cancel", 960, 762, 90, 36,
+                       AnchorStyles.Bottom | AnchorStyles.Right)
+cancel_button.DialogResult = DialogResult.Cancel
+apply_button = button(form, "Apply Changes", 1060, 762, 188, 36,
+                      AnchorStyles.Bottom | AnchorStyles.Right)
+apply_button.DialogResult = DialogResult.OK
+apply_button.Font = Font("Segoe UI", 9, FontStyle.Bold)
+apply_button.BackColor = Color.FromArgb(225, 239, 255)
+apply_button.FlatStyle = FlatStyle.Standard
+form.AcceptButton = apply_button
+form.CancelButton = cancel_button
+
+
+def refresh_pending_label():
+    n_vis = sum(len(v) for v in pending.values())
+    n_set = sum(len(v) for v in pending_link_views.values())
+    if n_vis + n_set + len(copy_ops) == 0:
+        pending_label.Text = "No pending changes."
+    else:
+        pending_label.Text = ("Pending: {} visibility change(s), {} source-view setting(s), "
+                              "{} copy operation(s).".format(n_vis, n_set, len(copy_ops)))
+
+
+def vis_views():
+    return picker_vis.views
+
+
+# =====================================================================
+# TAB 1 - Link Manager
+# =====================================================================
+RX = 430       # right-hand panel x
+RW = 790       # right-hand panel width
+
+label(tab_vis, "Tick the box = link visible in the target views (mixed = differs). Click a NAME to select "
+               "the row, then choose its linked view below.", RX, 8, RW, 20, gray=True)
+show_hidden_links_checkbox = check_box(tab_vis, "Show links hidden in ALL target views", RX, 32)
+filter_label = label(tab_vis, "Filter links:", RX + 470, 35, 70, 18)
+link_filter = add(tab_vis, TextBox(), RX + 540, 31, 250, 24)
+
+link_list = None   # created below (needs on_change)
+
+
+def get_link_visibility_state(view, link_key, record):
+    view_key = element_id_value(view.Id)
+    view_pending = pending.get(view_key, {})
+    if link_key in view_pending:
+        return "visible" if bool(view_pending[link_key][1]) else "hidden"
+    instance_states = []
+    for instance in record.get("instances", []):
+        try:
+            instance_states.append(not bool(instance.IsHidden(view)))
+        except Exception:
+            instance_states.append(True)
+    if not instance_states or all(instance_states):
+        return "visible"
+    if not any(instance_states):
+        return "hidden"
+    return "mixed"
+
+
+def get_current_link_view_setting(view, record):
+    try:
+        settings = view.GetLinkOverrides(record["id"])
+        if settings is not None and settings.LinkVisibilityType == LinkVisibility.ByLinkView:
+            return ("ByLinkView", settings.LinkedViewId)
+    except Exception:
+        pass
+    return ("ByHostView", ElementId.InvalidElementId)
+
+
+def get_desired_link_view_setting(view, link_key, record):
+    queued = pending_link_views.get(element_id_value(view.Id), {})
+    if link_key in queued:
+        return (queued[link_key][1], queued[link_key][2])
+    return get_current_link_view_setting(view, record)
+
+
+def link_view_suffix(record, views):
+    """Short text with the current / queued source-view setting across the target views."""
+    if not record.get("linked_views") and not record.get("linked_doc"):
+        return ""
+    states = [get_desired_link_view_setting(v, record["key"], record) for v in views]
+    if not states:
+        return ""
+    if all(st[0] == "ByHostView" for st in states):
+        return "   ->  By Host View"
+    first = states[0]
+    if all(st[0] == "ByLinkView" and element_id_value(st[1]) == element_id_value(first[1])
+           for st in states):
+        name = next((v.Name for v in record.get("linked_views", [])
+                     if element_id_value(v.Id) == element_id_value(first[1])), "linked view")
+        return "   ->  Linked view: {}".format(name)
+    return "   ->  mixed source views"
+
+
+def selected_link_keys():
+    return [current_link_keys[i] for i in link_list.selected_indices()
+            if 0 <= i < len(current_link_keys)]
+
+
+def load_link_view_control():
+    link_view_combo.Items.Clear()
+    current_link_view_choices[:] = []
+    keys = selected_link_keys()
+    if not keys:
+        link_view_combo.Enabled = False
+        set_link_view_button.Enabled = False
+        link_view_combo.Items.Add("Select one or more link rows above first")
+        link_view_combo.SelectedIndex = 0
+        return
+    record = link_record_by_key.get(keys[0])
+    if record is None:
+        link_view_combo.Enabled = False
+        set_link_view_button.Enabled = False
+        return
+    all_linked_views = record.get("linked_views", [])
+    if not all_linked_views:
+        link_view_combo.Items.Add("Linked model is unloaded / has no eligible views")
+        link_view_combo.SelectedIndex = 0
+        link_view_combo.Enabled = False
+        set_link_view_button.Enabled = False
+        return
+    link_view_combo.Items.Add("By Host View")
+    current_link_view_choices.append(("ByHostView", ElementId.InvalidElementId))
+    link_view_combo.Items.Add("-- Mixed / choose a linked view --")
+    current_link_view_choices.append((None, None))
+    tokens = tokens_of(link_view_search.Text)
+    matched = 0
+    for linked_view in all_linked_views:
+        try:
+            text = "{}  |  {}".format(str(linked_view.ViewType), str(linked_view.Name))
+            if matches_all(tokens, str(linked_view.Name)):
+                link_view_combo.Items.Add(text)
+                current_link_view_choices.append(("ByLinkView", linked_view.Id))
+                matched += 1
+        except Exception:
+            pass
+    if matched == 0:
+        link_view_combo.Items.Add("-- No linked views match the search --")
+        current_link_view_choices.append((None, None))
+    link_view_combo.Enabled = True
+    set_link_view_button.Enabled = True
+    states = [get_desired_link_view_setting(v, keys[0], record) for v in vis_views()]
+    if states and all(s[0] == "ByHostView" for s in states):
+        link_view_combo.SelectedIndex = 0
+    elif states and all(s[0] == "ByLinkView"
+                        and element_id_value(s[1]) == element_id_value(states[0][1])
+                        for s in states):
+        target_id = element_id_value(states[0][1])
+        selected = 1
+        for idx, choice in enumerate(current_link_view_choices):
+            if choice[0] == "ByLinkView" and element_id_value(choice[1]) == target_id:
+                selected = idx
+                break
+        link_view_combo.SelectedIndex = selected
+    else:
+        link_view_combo.SelectedIndex = 1
+
+
+def load_links_for_views():
+    views = vis_views()
+    previously_selected = set(selected_link_keys()) if link_list is not None else set()
+    current_link_keys[:] = []
+    entries = []
+    if not views:
+        link_list.set_items([])
+        load_link_view_control()
+        status_label.Text = "Select one or more project views on the left to manage link visibility."
+        return
+    tokens = tokens_of(link_filter.Text)
+    hidden_filtered = 0
+    text_filtered = 0
+    for record in link_records:
+        link_key = record["key"]
+        if tokens and not matches_all(tokens, record["display"]):
+            text_filtered += 1
+            continue
+        states = [get_link_visibility_state(v, link_key, record) for v in views]
+        if (not show_hidden_links_checkbox.Checked) and all(s == "hidden" for s in states):
+            hidden_filtered += 1
+            continue
+        if all(s == "visible" for s in states):
+            state = 1
+        elif all(s == "hidden" for s in states):
+            state = 0
+        else:
+            state = 2
+        entries.append((record["display"] + link_view_suffix(record, views), state))
+        current_link_keys.append(link_key)
+    link_list.set_items(entries)
+    for i, key in enumerate(current_link_keys):      # keep the row selection
+        if key in previously_selected:
+            link_list.lv.Items[i].Selected = True
+    load_link_view_control()
+    templated = [v.Name for v in views if has_view_template(v)]
+    if not current_link_keys:
+        status_label.Text = ("No links to show. Links hidden in all target views are filtered out - "
+                             "tick 'Show links hidden in ALL target views' to list them.")
+    else:
+        status_label.Text = ("{} target view(s). {} link(s) hidden everywhere, {} excluded by the filter. "
+                             "Select link rows (Ctrl/Shift) to choose By Host View or a linked-model view."
+                             .format(len(views), hidden_filtered, text_filtered))
+    if templated:
+        status_label.Text += "  Note: {} target view(s) have a view template; it may block link settings.".format(
+            len(templated))
+
+
+def on_link_toggled(indices, new_state):
+    views = vis_views()
+    if not views:
+        return
+    names = []
+    for i in indices:
+        if i >= len(current_link_keys):
+            continue
+        link_key = current_link_keys[i]
+        record = link_record_by_key.get(link_key)
+        if record is None:
+            continue
+        names.append(record["display"])
+        for view in views:
+            pending.setdefault(element_id_value(view.Id), {})[link_key] = (
+                record["id"], new_state == 1)
+    status_label.Text = "Pending: {} link(s) set to {} in {} view(s). Click Apply Changes to commit.".format(
+        len(names), "visible" if new_state == 1 else "hidden", len(views))
+    refresh_pending_label()
+
+
+link_list = CheckList(tab_vis, RX, 62, RW, 330, AnchorStyles.Top | AnchorStyles.Left, on_link_toggled,
+                      toggle_on_text=False)
+
+label_src = label(tab_vis, "Use this view from the linked RVT (source view) for the selected link row(s):",
+                  RX, 402, 700, 20, bold=True)
+lbl_link_view_search = label(tab_vis, "Search linked views (all words, any order):", RX, 426, 500, 18)
+link_view_search = add(tab_vis, TextBox(), RX, 446, RW, 24)
+link_view_combo = add(tab_vis, ComboBox(), RX, 476, 560, 26)
+link_view_combo.DropDownStyle = ComboBoxStyle.DropDownList
+set_link_view_button = button(tab_vis, "Set for target views", RX + 570, 474, 220, 28)
+show_all_button = button(tab_vis, "Show All", RX, 520, 90, 30)
+hide_all_button = button(tab_vis, "Hide All", RX + 98, 520, 90, 30)
+keep_checked_button = button(tab_vis, "Keep Ticked Only", RX + 196, 520, 140, 30)
+reset_view_button = button(tab_vis, "Reset queued changes", RX + 344, 520, 170, 30)
+tip_vis = label(tab_vis, "Tip: only the CHECKBOX ticks/unticks a link; clicking its name just selects the row. "
+               "Ctrl/Shift-click selects several rows; clicking one checkbox (or Space) changes all selected rows.",
+      RX, 566, RW, 40, gray=True)
+
+
+def on_set_link_view(sender, args):
+    views = vis_views()
+    if not views:
+        return
+    keys = selected_link_keys()
+    if not keys:
+        status_label.Text = "Select one or more link rows before assigning a linked-model view."
+        return
+    choice_index = link_view_combo.SelectedIndex
+    if choice_index < 0 or choice_index >= len(current_link_view_choices):
+        return
+    mode, linked_view_id = current_link_view_choices[choice_index]
+    if mode is None:
+        status_label.Text = "Choose By Host View or a specific linked-model view."
+        return
+    for link_key in keys:
+        record = link_record_by_key.get(link_key)
+        if record is None:
+            continue
+        for view in views:
+            pending_link_views.setdefault(element_id_value(view.Id), {})[link_key] = (
+                record["id"], mode, linked_view_id)
+    load_links_for_views()      # refresh the "->" source-view text, keeps the selection
+    status_label.Text = "Pending: {} link(s) will use {} in {} view(s). Click Apply Changes to commit.".format(
+        len(keys), "By Host View" if mode == "ByHostView" else "the chosen linked view", len(views))
+    refresh_pending_label()
+
+
+def set_all_links(state):
+    changed = list(range(link_list.count()))
+    for i in changed:
+        link_list.set_state(i, state)
+    on_link_toggled(changed, state)
+
+
+def on_keep_checked_only(sender, args):
+    views = vis_views()
+    if not views:
+        return
+    for view in views:
+        states = pending.setdefault(element_id_value(view.Id), {})
+        for index, link_key in enumerate(current_link_keys):
+            record = link_record_by_key[link_key]
+            states[link_key] = (record["id"], link_list.get_state(index) == 1)
+    load_links_for_views()
+    status_label.Text = ("Keep Ticked Only queued for {} view(s): fully ticked links stay visible; "
+                         "mixed and unticked links are hidden.".format(len(views)))
+    refresh_pending_label()
+
+
+def on_reset_views(sender, args):
+    for view in vis_views():
+        vk = element_id_value(view.Id)
+        pending.pop(vk, None)
+        pending_link_views.pop(vk, None)
+    load_links_for_views()
+    status_label.Text = "Queued visibility / source-view changes discarded for the target views."
+    refresh_pending_label()
+
+
+# =====================================================================
+# TAB 2 - Link Transfer
+# =====================================================================
+picker_copy = None   # created below
+
+
+def get_linked_view_name(link_record, linked_view_id):
+    target_id = element_id_value(linked_view_id)
+    if target_id < 0:
+        return "(No linked view assigned)"
+    linked_doc = link_record.get("linked_doc")
+    if linked_doc is None:
+        return "Element ID {} (linked model is not loaded)".format(target_id)
+    try:
+        linked_view = linked_doc.GetElement(linked_view_id)
+        if linked_view is not None:
+            return safe_text(linked_view.Name)
+    except Exception:
+        pass
+    return "Element ID {} (view name unavailable)".format(target_id)
+
+
+def settings_summary(source_view, link_record):
+    try:
+        settings = source_view.GetLinkOverrides(link_record["id"])
+    except Exception as ex:
+        return None, "Could not read settings from the source view:\r\n{}".format(safe_text(ex))
+    if settings is None:
+        return None, ("The Revit API returned no link graphics settings for this link in the source view.\r\n"
+                      "Choose a different main view.")
+    lines = []
+    try:
+        lines.append("Link visibility: {}".format(enum_text(settings.LinkVisibilityType)))
+    except Exception:
+        pass
+    try:
+        lines.append("Linked view: {}".format(get_linked_view_name(link_record, settings.LinkedViewId)))
+    except Exception:
+        pass
+    for prop_name, title in (("ViewFilterType", "View filters"), ("ViewRange", "View range"),
+                             ("ColorFill", "Color fill"), ("ObjectStyles", "Object styles"),
+                             ("NestedLinks", "Nested links")):
+        try:
+            lines.append("{}: {}".format(title, enum_text(getattr(settings, prop_name))))
+        except Exception:
+            pass
+    try:
+        lines.append("Discipline: {} ({})".format(
+            enum_text(settings.GetDiscipline()), enum_text(settings.GetDisciplineType())))
+    except Exception:
+        pass
+    try:
+        lines.append("Phase: {} ({})".format(
+            element_id_value(settings.GetPhaseId()), enum_text(settings.GetPhaseType())))
+    except Exception:
+        pass
+    try:
+        lines.append("Phase filter: {} ({})".format(
+            element_id_value(settings.GetPhaseFilterId()), enum_text(settings.GetPhaseFilterType())))
+    except Exception:
+        pass
+    try:
+        lines.append("Detail level: {} ({})".format(
+            enum_text(settings.GetViewDetailLevel()), enum_text(settings.GetViewDetailLevelType())))
+    except Exception:
+        pass
+    lines.append("")
+    if transfer_linked_check.Checked:
+        lines.append("The source linked view / display mode (By Host View or By Linked View) "
+                     "will also be transferred to each target view.")
+    else:
+        lines.append("Each target view keeps its current linked view / display mode; the other settings "
+                     "above are copied.")
+    if enum_text(settings.LinkVisibilityType).lower() == "custom":
+        lines.append("")
+        lines.append("CAUTION: Custom mode detected. Not every Custom-tab control is exposed by the API; "
+                     "verify category visibility and overrides in the target views afterwards.")
+    return settings, "\r\n".join(lines)
+
+
+def get_selected_source():
+    return source_picker.selected_view() if source_picker is not None else None
+
+
+def get_selected_link():
+    key = link_label_to_key.get(safe_text(link_combo.SelectedItem))
+    return link_record_by_key.get(key)
+
+
+def update_copy_controls():
+    queue_copy_button.Enabled = bool(
+        get_selected_source() is not None
+        and (get_selected_link() is not None or all_links_check.Checked)
+        and picker_copy is not None and picker_copy.views)
+    clear_copy_button.Enabled = bool(copy_ops)
+
+
+def refresh_summary():
+    source_view = get_selected_source()
+    link_record = get_selected_link()
+    if source_view is None:
+        summary_box.Text = "Select a source view."
+    elif all_links_check.Checked:
+        lines = ["Every linked RVT will be copied from the source view.", "",
+                 "Detected link display modes in the source view:"]
+        for rec in link_records:
+            s, _ = settings_summary(source_view, rec)
+            lines.append("  {}: {}".format(
+                rec["display"], enum_text(s.LinkVisibilityType) if s is not None else "could not read"))
+        lines.append("")
+        lines.append("Linked view / display mode: " +
+                     ("TRANSFERRED from source." if transfer_linked_check.Checked
+                      else "retained separately in each target view."))
+        summary_box.Text = "\r\n".join(lines)
+    elif link_record is None:
+        summary_box.Text = "Select a linked RVT file."
+    else:
+        summary_box.Text = settings_summary(source_view, link_record)[1]
+    update_copy_controls()
+
+
+def populate_link_combo():
+    selected = get_selected_link()
+    selected_key = selected["key"] if selected else None
+    tokens = tokens_of(link_search.Text)
+    suppress["link_combo"] = True
+    link_combo.Items.Clear()
+    link_label_to_key.clear()
+    shown = [r for r in link_records if matches_all(tokens, r["display"])]
+    chosen = -1
+    for i, record in enumerate(shown):
+        link_combo.Items.Add(record["display"])
+        link_label_to_key[record["display"]] = record["key"]
+        if record["key"] == selected_key:
+            chosen = i
+    if chosen < 0 and shown:
+        chosen = 0
+    if chosen >= 0:
+        link_combo.SelectedIndex = chosen
+    suppress["link_combo"] = False
+    refresh_summary()
+
+
+def on_queue_copy(sender, args):
+    source_view = get_selected_source()
+    if source_view is None:
+        status_label.Text = "Choose a source view first."
+        return
+    source_key = element_id_value(source_view.Id)
+    if all_links_check.Checked:
+        link_keys = [r["key"] for r in link_records]
+        link_text = "ALL links ({})".format(len(link_keys))
+    else:
+        record = get_selected_link()
+        if record is None:
+            status_label.Text = "Choose a linked RVT first."
+            return
+        link_keys = [record["key"]]
+        link_text = record["display"]
+    target_keys = [element_id_value(v.Id) for v in picker_copy.views
+                   if element_id_value(v.Id) != source_key]
+    if not target_keys:
+        status_label.Text = ("No target views selected on the right, or all selected targets are "
+                             "the source view. The source view itself is never a target.")
+        return
+    transfer_linked = transfer_linked_check.Checked
+    copy_ops.append({
+        "source_key": source_key, "link_keys": link_keys, "target_keys": target_keys,
+        "transfer_linked": transfer_linked, "copy_hidden": copy_hidden_check.Checked,
+        "text": "{} -> {} target view(s), {}, {}".format(
+            source_view.Name, len(target_keys), link_text,
+            "linked view transferred" if transfer_linked else "target linked view kept")})
+    status_label.Text = ("Queued transfer: {}. The source view's current state is read at Apply time. "
+                         "Click Apply Changes to commit.".format(copy_ops[-1]["text"]))
+    refresh_pending_label()
+    update_copy_controls()
+
+
+def on_clear_copies(sender, args):
+    del copy_ops[:]
+    status_label.Text = "Queued transfers cleared."
+    refresh_pending_label()
+    update_copy_controls()
+
+
+def on_all_links_toggled(sender, args):
+    link_combo.Enabled = not all_links_check.Checked
+    link_search.Enabled = not all_links_check.Checked
+    refresh_summary()
+
+
+# Link Transfer controls are placed below two equal-height view selectors.
+link_search_label = label(tab_copy, "Search linked RVT files:", 8, 380, 260, 18)
+link_search = add(tab_copy, TextBox(), 8, 400, 420, 24)
+link_combo = add(tab_copy, ComboBox(), 8, 430, 420, 26)
+link_combo.DropDownStyle = ComboBoxStyle.DropDownList
+all_links_check = check_box(tab_copy, "Transfer ALL linked RVTs", 8, 460)
+transfer_linked_check = check_box(
+    tab_copy, "Transfer the linked view / display mode too", 460, 400, False)
+copy_hidden_check = check_box(
+    tab_copy, "Also transfer the link's hidden / visible state", 460, 428, False)
+summary_box = add(tab_copy, TextBox(), 8, 492, 1200, 100)
+summary_box.Multiline = True
+summary_box.ReadOnly = True
+summary_box.ScrollBars = ScrollBars.Vertical
+summary_box.WordWrap = True
+summary_box.BackColor = Color.White
+queue_copy_button = button(tab_copy, "Queue Transfer", 820, 610, 210, 34)
+clear_copy_button = button(tab_copy, "Clear Queue", 1040, 610, 168, 34)
+
+picker_copy = None
+source_picker = None
+
+
+
+def on_form_closing(sender, args):
+    if form.DialogResult == DialogResult.OK:
+        return
+    n = pending_count()
+    if n:
+        answer = MessageBox.Show(
+            "Discard {} queued change(s) without applying them?".format(n),
+            APP_TITLE, MessageBoxButtons.YesNo, MessageBoxIcon.Question)
+        if answer != DialogResult.Yes:
+            args.Cancel = True
+
+
+# ---- wiring
+link_filter.TextChanged += (lambda s, a: load_links_for_views())
+link_list.lv.SelectedIndexChanged += (lambda s, a: load_link_view_control())
+link_view_search.TextChanged += (lambda s, a: load_link_view_control())
+show_hidden_links_checkbox.CheckedChanged += (lambda s, a: load_links_for_views())
+set_link_view_button.Click += on_set_link_view
+show_all_button.Click += (lambda s, a: set_all_links(1))
+hide_all_button.Click += (lambda s, a: set_all_links(0))
+keep_checked_button.Click += on_keep_checked_only
+reset_view_button.Click += on_reset_views
+link_search.TextChanged += (lambda s, a: populate_link_combo())
+link_combo.SelectedIndexChanged += (lambda s, a: None if suppress["link_combo"] else refresh_summary())
+all_links_check.CheckedChanged += on_all_links_toggled
+transfer_linked_check.CheckedChanged += (lambda s, a: refresh_summary())
+copy_hidden_check.CheckedChanged += (lambda s, a: refresh_summary())
+queue_copy_button.Click += on_queue_copy
+clear_copy_button.Click += on_clear_copies
+form.FormClosing += on_form_closing
+
+
+def layout_vis(*args):
+    width, height = tab_vis.ClientSize.Width, tab_vis.ClientSize.Height
+    if width < 700 or height < 400:
+        return
+    picker_vis.layout(8, 8, 410, height - 16)
+    rw = width - RX - 8
+    list_h = max(120, height - 62 - 215)
+    filter_label.Location = Point(width - 8 - 320, 35)
+    link_filter.Location = Point(width - 8 - 250, 31)
+    link_list.lv.Size = Size(rw, list_h)
+    y = 62 + list_h + 8
+    label_src.Location = Point(RX, y)
+    lbl_link_view_search.Location = Point(RX, y + 24)
+    link_view_search.Location = Point(RX, y + 44)
+    link_view_search.Size = Size(rw, 24)
+    link_view_combo.Location = Point(RX, y + 74)
+    link_view_combo.Size = Size(max(200, rw - 230), 26)
+    set_link_view_button.Location = Point(RX + rw - 220, y + 72)
+    for i, b in enumerate((show_all_button, hide_all_button, keep_checked_button, reset_view_button)):
+        b.Location = Point(b.Location.X, y + 118)
+    tip_vis.Location = Point(RX, y + 160)
+    tip_vis.Size = Size(rw, 40)
+
+
+def layout_copy(*args):
+    width, height = tab_copy.ClientSize.Width, tab_copy.ClientSize.Height
+    if width < 700 or height < 400 or source_picker is None or picker_copy is None:
+        return
+    gap = 8
+    margin = 8
+    col_w = (width - (margin * 2) - gap) // 2
+    selector_h = min(360, max(270, height - 276))
+    source_picker.layout(margin, 8, col_w, selector_h)
+    picker_copy.layout(margin + col_w + gap, 8, col_w, selector_h)
+
+    controls_y = selector_h + 18
+    link_search_label.Location = Point(margin, controls_y)
+    link_search.Location = Point(margin, controls_y + 20)
+    link_search.Width = min(440, col_w)
+    link_combo.Location = Point(margin, controls_y + 50)
+    link_combo.Width = min(440, col_w)
+    all_links_check.Location = Point(margin, controls_y + 80)
+
+    option_x = margin + col_w + gap
+    transfer_linked_check.Location = Point(option_x, controls_y + 20)
+    copy_hidden_check.Location = Point(option_x, controls_y + 48)
+
+    summary_y = controls_y + 112
+    summary_box.Location = Point(margin, summary_y)
+    summary_box.Size = Size(width - margin * 2, max(64, height - summary_y - 54))
+    queue_copy_button.Location = Point(width - 396, height - 42)
+    clear_copy_button.Location = Point(width - 178, height - 42)
+
+
+tab_vis.SizeChanged += layout_vis
+tab_copy.SizeChanged += layout_copy
+form.Shown += (lambda s, a: (layout_vis(), layout_copy()))
+tabs.SelectedIndexChanged += (lambda s, a: (layout_vis(), layout_copy()))
+
+# The Link Manager starts with the active view selected. The Link Transfer
+# target list starts empty to avoid an accidental bulk transfer.
+active_view_key = element_id_value(active_view.Id)
+picker_vis = TargetPicker(tab_vis, 8, 8, 410, 640, load_links_for_views,
+                          title="Project Views",
+                          initial_keys=[active_view_key])
+source_picker = SourceViewPicker(tab_copy, 8, 8, 600, 340, refresh_summary,
+                                 initial_key=active_view_key)
+picker_copy = TargetPicker(tab_copy, 616, 8, 600, 340, update_copy_controls,
+                           title="Target Views",
+                           initial_keys=[])
+
+picker_vis.populate_views()
+source_picker.populate_views()
+picker_copy.populate_views()
+populate_link_combo()
+load_link_view_control()
+refresh_pending_label()
+
+dialog_result = form.ShowDialog()
+
+
+# ---------------------------------------------------------------------
+# Report helper
+# ---------------------------------------------------------------------
+def show_report(lines):
+    if output is not None:
+        try:
+            output.set_title(APP_TITLE)
+            for line in lines:
+                output.print_md(line)
+            return
+        except Exception:
+            pass
+    path = os.path.join(tempfile.gettempdir(), "Link_Tools_Report.txt")
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines))
+        os.startfile(path)
+    except Exception as ex:
+        alert("Could not show the report: {}".format(ex))
+
+
+def template_hint(view):
+    return " (view has a view template)" if has_view_template(view) else ""
+
+
+def run_copy_op(op, copied, failed):
+    source_view = all_views_by_key.get(op["source_key"])
+    if source_view is None:
+        failed.append(("Source view {}".format(op["source_key"]), "no longer exists"))
+        return
+    for target_key in op["target_keys"]:
+        target_view = all_views_by_key.get(target_key)
+        if target_view is None:
+            failed.append(("View id {}".format(target_key), "no longer exists"))
+            continue
+        for link_key in op["link_keys"]:
+            record = link_record_by_key.get(link_key)
+            if record is None:
+                continue
+            name = "{} / {}".format(target_view.Name, record["display"])
+            sub = SubTransaction(doc)
+            started = False
+            try:
+                sub.Start()
+                started = True
+                fresh = source_view.GetLinkOverrides(record["id"])
+                if fresh is None:
+                    raise Exception("The source view returned no settings for this link.")
+                expected_mode = fresh.LinkVisibilityType
+                if not op["transfer_linked"]:
+                    current = target_view.GetLinkOverrides(record["id"])
+                    if current is not None:
+                        fresh.LinkVisibilityType = current.LinkVisibilityType
+                        if current.LinkVisibilityType == LinkVisibility.ByLinkView:
+                            fresh.LinkedViewId = current.LinkedViewId
+                        expected_mode = current.LinkVisibilityType
+                target_view.SetLinkOverrides(record["id"], fresh)
+                check = target_view.GetLinkOverrides(record["id"])
+                if check is None:
+                    raise Exception("Revit did not return link settings after applying them.")
+                if enum_text(check.LinkVisibilityType) != enum_text(expected_mode):
+                    raise Exception("The target view did not keep the expected link visibility mode.")
+                if op["copy_hidden"]:
+                    for instance in record["instances"]:
+                        ids = List[ElementId]()
+                        ids.Add(instance.Id)
+                        src_hidden = bool(instance.IsHidden(source_view))
+                        tgt_hidden = bool(instance.IsHidden(target_view))
+                        if src_hidden and not tgt_hidden and instance.CanBeHidden(target_view):
+                            target_view.HideElements(ids)
+                        elif (not src_hidden) and tgt_hidden:
+                            target_view.UnhideElements(ids)
+                sub.Commit()
+                copied.append(name)
+            except Exception as ex:
+                if started:
+                    try:
+                        sub.RollBack()
+                    except Exception:
+                        pass
+                failed.append((name, safe_text(ex) + template_hint(target_view)))
+
+
+if dialog_result != DialogResult.OK:
+    pass
+elif pending_count() == 0:
+    alert("No changes were queued.")
+else:
+    vis_changed, set_changed, unchanged, skipped, errors = [], [], [], [], []
+    copied, copy_failed = [], []
+    t = Transaction(doc, "Link tools")
+    t.Start()
+    try:
+        # 1. queued transfers (the source view's current Revit state is the source)
+        for op in copy_ops:
+            run_copy_op(op, copied, copy_failed)
+
+        # 2. per-view visibility choices (applied after copies, so they win)
+        for view_key, link_states in pending.items():
+            view = all_views_by_key.get(view_key)
+            if view is None:
+                skipped.append("View id {}: no longer exists.".format(view_key))
+                continue
+            for link_key, state in link_states.items():
+                link_id, desired_visible = state
+                record = link_record_by_key.get(link_key)
+                link_name = record["display"] if record else "Link id {}".format(link_key)
+                try:
+                    if doc.GetElement(link_id) is None:
+                        skipped.append("{} / {}: link type no longer exists.".format(view.Name, link_name))
+                        continue
+                    instances = record.get("instances", []) if record else []
+                    if not instances:
+                        skipped.append("{} / {}: no placed link instance.".format(view.Name, link_name))
+                        continue
+                    ids_to_change = List[ElementId]()
+                    blocked = []
+                    for instance in instances:
+                        try:
+                            instance_hidden = bool(instance.IsHidden(view))
+                        except Exception:
+                            instance_hidden = False
+                        if desired_visible and instance_hidden:
+                            ids_to_change.Add(instance.Id)
+                        elif (not desired_visible) and (not instance_hidden):
+                            try:
+                                if instance.CanBeHidden(view):
+                                    ids_to_change.Add(instance.Id)
+                                else:
+                                    blocked.append(element_id_value(instance.Id))
+                            except Exception:
+                                blocked.append(element_id_value(instance.Id))
+                    if ids_to_change.Count > 0:
+                        if desired_visible:
+                            view.UnhideElements(ids_to_change)
+                        else:
+                            view.HideElements(ids_to_change)
+                        vis_changed.append("{} / {}: {}".format(
+                            view.Name, link_name, "ON" if desired_visible else "OFF"))
+                    elif blocked:
+                        skipped.append("{} / {}: instances {} cannot be hidden in this view.".format(
+                            view.Name, link_name, blocked))
+                    else:
+                        unchanged.append("{} / {}".format(view.Name, link_name))
+                    if blocked and ids_to_change.Count > 0:
+                        skipped.append("{} / {}: some instances {} could not be hidden.".format(
+                            view.Name, link_name, blocked))
+                except Exception as link_error:
+                    errors.append("{} / {}: {}{}".format(view.Name, link_name, link_error,
+                                                         template_hint(view)))
+
+        # 3. per-view linked-model source view choices
+        for view_key, link_settings in pending_link_views.items():
+            view = all_views_by_key.get(view_key)
+            if view is None:
+                skipped.append("View id {}: no longer exists (source-view setting).".format(view_key))
+                continue
+            for link_key, state in link_settings.items():
+                link_id, mode, linked_view_id = state
+                record = link_record_by_key.get(link_key)
+                link_name = record["display"] if record else "Link id {}".format(link_key)
+                try:
+                    settings = RevitLinkGraphicsSettings()
+                    if mode == "ByHostView":
+                        settings.LinkVisibilityType = LinkVisibility.ByHostView
+                    elif mode == "ByLinkView":
+                        if linked_view_id is None or element_id_value(linked_view_id) == -1:
+                            raise Exception("A valid linked-model view was not selected.")
+                        settings.LinkVisibilityType = LinkVisibility.ByLinkView
+                        settings.LinkedViewId = linked_view_id
+                    else:
+                        raise Exception("Unsupported display mode: {}".format(mode))
+                    view.SetLinkOverrides(link_id, settings)
+                    set_changed.append("{} / {}: {}".format(view.Name, link_name, mode))
+                except Exception as setting_error:
+                    errors.append("{} / {} (source view): {}{}".format(
+                        view.Name, link_name, setting_error, template_hint(view)))
+
+        doc.Regenerate()
+        t.Commit()
+    except Exception as transaction_error:
+        t.RollBack()
+        errors.append("Transaction failed and was rolled back: {}\n{}".format(
+            transaction_error, traceback.format_exc()))
+
+    lines = []
+    if errors or copy_failed:
+        lines.append("# Link Tools - finished with errors")
+    elif skipped:
+        lines.append("# Link Tools - finished with warnings")
+    else:
+        lines.append("# Link Tools - done")
+    lines.append("**Settings copied:** {}  |  **Copy failures:** {}  |  **Visibility changes:** {}  |  "
+                 "**Source-view settings:** {}  |  **Already in requested state:** {}  |  "
+                 "**Skipped:** {}  |  **Errors:** {}".format(
+                     len(copied), len(copy_failed), len(vis_changed), len(set_changed),
+                     len(unchanged), len(skipped), len(errors)))
+    lines.append("Applied in one transaction. Use Ctrl+Z in Revit to undo.")
+    for op in copy_ops:
+        lines.append("- Transfer: " + op["text"])
+
+    def section(title, items):
+        if items:
+            lines.append("## {} ({})".format(title, len(items)))
+            for item in items:
+                lines.append("- " + item)
+
+    section("Errors", errors)
+    section("Copy failures", ["{}: {}".format(n, e) for n, e in copy_failed])
+    section("Skipped", skipped)
+    section("Settings copied", copied)
+    section("Visibility changed", vis_changed)
+    section("Source-view settings changed", set_changed)
+    section("Already in requested state", unchanged)
+    if copy_ops:
+        lines.append("Note: the link's custom (per-category) overrides are only partly exposed by the "
+                     "Revit API; verify a couple of target views if you used Custom mode.")
+    show_report(lines)

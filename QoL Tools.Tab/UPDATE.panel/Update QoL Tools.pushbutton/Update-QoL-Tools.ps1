@@ -1,77 +1,125 @@
-# QoL Tools GitHub Updater
-# Paste your dedicated fine-grained token (Contents: Read-only) below.
-# Do NOT commit this configured file to a public repository.
-$GitHubToken = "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"
+# QoL Tools Public GitHub Updater
+# No GitHub token is required. The repository is public.
 
 $ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
+
 $Owner = "Pesochek33"
 $Repo = "PyRevit-Scripts"
 $Branch = "main"
+$ManagedFolders = @("QoL Tools.Tab", "lib")
+
+# This script is located three levels below the extension root:
+# QoL Tools.extension\QoL Tools.Tab\UPDATE.panel\Update QoL Tools.pushbutton
 $ExtensionRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\..\.."))
 $WorkRoot = Join-Path $env:TEMP ("QoLToolsUpdate_" + [Guid]::NewGuid().ToString("N"))
 $BackupRoot = Join-Path $env:LOCALAPPDATA ("QoLTools\Backups\" + (Get-Date -Format "yyyyMMdd_HHmmss"))
 
+function Write-Info($Message) {
+    Write-Host $Message -ForegroundColor Cyan
+}
+
+function Restore-PreviousFiles {
+    param([string]$DestinationRoot, [string]$BackupDirectory, [hashtable]$HadOriginal)
+
+    foreach ($FolderName in $ManagedFolders) {
+        $Destination = Join-Path $DestinationRoot $FolderName
+        if (Test-Path -LiteralPath $Destination) {
+            Remove-Item -LiteralPath $Destination -Recurse -Force
+        }
+
+        if ($HadOriginal.ContainsKey($FolderName) -and $HadOriginal[$FolderName]) {
+            $Backup = Join-Path $BackupDirectory $FolderName
+            if (Test-Path -LiteralPath $Backup) {
+                Copy-Item -LiteralPath $Backup -Destination $Destination -Recurse -Force
+            }
+        }
+    }
+}
+
 try {
     Write-Host "============================================" -ForegroundColor Cyan
-    Write-Host "          QoL Tools - Ribbon Updater" -ForegroundColor Cyan
+    Write-Host "          QoL Tools - Public Updater" -ForegroundColor Cyan
     Write-Host "============================================" -ForegroundColor Cyan
-    Write-Host "Extension folder: $ExtensionRoot"
+    Write-Host ("Extension folder: " + $ExtensionRoot)
 
-    if ([string]::IsNullOrWhiteSpace($GitHubToken) -or $GitHubToken -eq "PASTE_YOUR_READ_ONLY_GITHUB_TOKEN_HERE") {
-        throw "Token not configured. Edit Update-QoL-Tools.ps1 and paste your read-only token into `$GitHubToken."
-    }
-    if (!(Test-Path (Join-Path $ExtensionRoot "QoL Tools.tab"))) {
-        throw "Could not find QoL Tools.tab. Check the button installation location."
+    if (!(Test-Path -LiteralPath (Join-Path $ExtensionRoot "QoL Tools.Tab"))) {
+        throw "Could not find QoL Tools.tab. Run the installer first or check the button location."
     }
 
     New-Item -ItemType Directory -Path $WorkRoot -Force | Out-Null
-    $ZipPath = Join-Path $WorkRoot "repo.zip"
-    $Headers = @{
-        Authorization = "Bearer $GitHubToken"
-        Accept = "application/vnd.github+json"
-        "X-GitHub-Api-Version" = "2022-11-28"
-        "User-Agent" = "QoL-Tools-pyRevit-Updater"
-    }
-    $Url = "https://api.github.com/repos/$Owner/$Repo/zipball/$Branch"
-    Write-Host "Downloading latest GitHub version..."
-    Invoke-WebRequest -Uri $Url -Headers $Headers -OutFile $ZipPath -UseBasicParsing
-
+    $ZipPath = Join-Path $WorkRoot "repository.zip"
     $ExtractPath = Join-Path $WorkRoot "extracted"
+    $DownloadUrl = "https://github.com/$Owner/$Repo/archive/refs/heads/$Branch.zip"
+
+    Write-Info "Downloading the latest public repository..."
+    Invoke-WebRequest -Uri $DownloadUrl -OutFile $ZipPath -UseBasicParsing
+
+    Write-Info "Checking downloaded files..."
     Expand-Archive -LiteralPath $ZipPath -DestinationPath $ExtractPath -Force
-    $RepoRoot = Get-ChildItem -LiteralPath $ExtractPath -Directory | Select-Object -First 1
-    if (!$RepoRoot) { throw "GitHub archive is empty or has an unexpected structure." }
 
-    foreach ($FolderName in @("QoL Tools.tab", "lib")) {
-        if (!(Test-Path (Join-Path $RepoRoot.FullName $FolderName))) {
-            throw "Archive is missing '$FolderName'. No installation changes were made."
+    $RepoRoot = Get-ChildItem -LiteralPath $ExtractPath -Directory |
+        Where-Object {
+            (Test-Path -LiteralPath (Join-Path $_.FullName "QoL Tools.Tab")) -and
+            (Test-Path -LiteralPath (Join-Path $_.FullName "lib"))
+        } |
+        Select-Object -First 1
+
+    if (!$RepoRoot) {
+        throw "The downloaded archive does not contain both QoL Tools.Tab and lib. No files were changed."
+    }
+
+    foreach ($FolderName in $ManagedFolders) {
+        $Source = Join-Path $RepoRoot.FullName $FolderName
+        if (!(Test-Path -LiteralPath $Source -PathType Container)) {
+            throw "Required folder '$FolderName' is missing from the downloaded repository."
         }
     }
 
+    # Back up all currently managed folders before changing anything.
     New-Item -ItemType Directory -Path $BackupRoot -Force | Out-Null
-    foreach ($FolderName in @("QoL Tools.tab", "lib")) {
-        $Current = Join-Path $ExtensionRoot $FolderName
-        if (Test-Path $Current) {
-            Copy-Item -LiteralPath $Current -Destination (Join-Path $BackupRoot $FolderName) -Recurse -Force
+    $HadOriginal = @{}
+
+    foreach ($FolderName in $ManagedFolders) {
+        $Destination = Join-Path $ExtensionRoot $FolderName
+        $HadOriginal[$FolderName] = Test-Path -LiteralPath $Destination
+        if ($HadOriginal[$FolderName]) {
+            Copy-Item -LiteralPath $Destination -Destination (Join-Path $BackupRoot $FolderName) -Recurse -Force
         }
     }
 
-    Write-Host "Installing updated folders..."
-    foreach ($FolderName in @("QoL Tools.tab", "lib")) {
-        $Destination = Join-Path $ExtensionRoot $FolderName
-        if (Test-Path $Destination) { Remove-Item -LiteralPath $Destination -Recurse -Force }
-        Copy-Item -LiteralPath (Join-Path $RepoRoot.FullName $FolderName) -Destination $Destination -Recurse -Force
+    try {
+        Write-Info "Installing repository files..."
+        foreach ($FolderName in $ManagedFolders) {
+            $Destination = Join-Path $ExtensionRoot $FolderName
+            if (Test-Path -LiteralPath $Destination) {
+                Remove-Item -LiteralPath $Destination -Recurse -Force
+            }
+            Copy-Item -LiteralPath (Join-Path $RepoRoot.FullName $FolderName) -Destination $Destination -Recurse -Force
+        }
+    }
+    catch {
+        Write-Host "Installation failed. Restoring the previous files..." -ForegroundColor Yellow
+        Restore-PreviousFiles -DestinationRoot $ExtensionRoot -BackupDirectory $BackupRoot -HadOriginal $HadOriginal
+        throw
     }
 
-    Write-Host "`nUPDATE COMPLETED SUCCESSFULLY" -ForegroundColor Green
-    Write-Host "Backup: $BackupRoot"
+    Write-Host ""
+    Write-Host "UPDATE COMPLETED SUCCESSFULLY" -ForegroundColor Green
+    Write-Host ("Backup: " + $BackupRoot)
+    Write-Host "The managed folders were synchronized with the public main branch."
     Write-Host "Reload pyRevit (or restart Revit) to load the updated tools."
 }
 catch {
-    Write-Host "`nUPDATE FAILED: $($_.Exception.Message)" -ForegroundColor Red
-    if (Test-Path $BackupRoot) { Write-Host "Previous files backed up at: $BackupRoot" -ForegroundColor Yellow }
-    Write-Host "Check token permissions, repository access, and internet connection."
+    Write-Host ""
+    Write-Host ("UPDATE FAILED: " + $_.Exception.Message) -ForegroundColor Red
+    if (Test-Path -LiteralPath $BackupRoot) {
+        Write-Host ("Backup available at: " + $BackupRoot) -ForegroundColor Yellow
+    }
 }
 finally {
-    if (Test-Path $WorkRoot) { Remove-Item -LiteralPath $WorkRoot -Recurse -Force -ErrorAction SilentlyContinue }
-    Read-Host "`nPress Enter to close"
+    if (Test-Path -LiteralPath $WorkRoot) {
+        Remove-Item -LiteralPath $WorkRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Read-Host "Press Enter to close"
 }

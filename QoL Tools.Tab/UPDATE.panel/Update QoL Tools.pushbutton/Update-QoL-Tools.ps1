@@ -1,6 +1,6 @@
 #requires -Version 5.1
 <#
-QoL Tools - Public GitHub Updater
+QoL Tools - Public GitHub Updater (stack-layout compatible)
 
 Downloads the latest public main branch from:
 https://github.com/Pesochek33/PyRevit-Scripts
@@ -11,9 +11,10 @@ installed pyRevit extension:
   - QoL Tools.Tab
   - lib
 
-Local changes inside those two folders are replaced by the repository version.
-The script creates a backup before changing files and attempts to roll back
-if installation fails.
+It supports both the older standalone button location and the newer
+Update Actions.stack button location. Local changes inside the two managed
+folders are replaced by the repository version. A backup is created before
+installation, with rollback attempted if installation fails.
 #>
 
 $ErrorActionPreference = 'Stop'
@@ -24,10 +25,27 @@ $Owner = 'Pesochek33'
 $Repository = 'PyRevit-Scripts'
 $Branch = 'main'
 $ManagedFolders = @('QoL Tools.Tab', 'lib')
+$ButtonFolderName = 'Update QoL Tools.pushbutton'
+$RequiredFiles = @('bundle.yaml', 'script.py', 'icon.png', 'Update-QoL-Tools.ps1')
 
-# This script lives in:
-# QoL Tools.extension\QoL Tools.Tab\UPDATE.panel\Update QoL Tools.pushbutton
-$ExtensionRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..'))
+# Find the extension root by walking upward from this script's current folder.
+# This works whether the button is directly under UPDATE.panel or nested in a stack.
+$ExtensionRoot = $null
+$SearchFolder = $PSScriptRoot
+while (![string]::IsNullOrWhiteSpace($SearchFolder)) {
+    $TabCandidate = Join-Path $SearchFolder 'QoL Tools.Tab'
+    if (Test-Path -LiteralPath $TabCandidate -PathType Container) {
+        $ExtensionRoot = $SearchFolder
+        break
+    }
+
+    $ParentFolder = Split-Path -Parent $SearchFolder
+    if ([string]::IsNullOrWhiteSpace($ParentFolder) -or $ParentFolder -eq $SearchFolder) {
+        break
+    }
+    $SearchFolder = $ParentFolder
+}
+
 $WorkRoot = Join-Path $env:TEMP ('QoLToolsUpdate_' + [Guid]::NewGuid().ToString('N'))
 $BackupRoot = Join-Path $env:LOCALAPPDATA ('QoLTools\Backups\Update_' + (Get-Date -Format 'yyyyMMdd_HHmmss_fff'))
 $HadOriginal = @{}
@@ -36,6 +54,33 @@ $ExitCode = 0
 
 function Write-Info([string]$Message) {
     Write-Host $Message -ForegroundColor Cyan
+}
+
+function Find-UpdaterButton([string]$TabRoot) {
+    $UpdatePanel = Join-Path $TabRoot 'UPDATE.panel'
+    if (!(Test-Path -LiteralPath $UpdatePanel -PathType Container)) {
+        return $null
+    }
+
+    # Search recursively so both the old standalone layout and the current
+    # Update Actions.stack layout are accepted.
+    $Candidates = Get-ChildItem -LiteralPath $UpdatePanel -Directory -Recurse -ErrorAction Stop |
+        Where-Object { $_.Name -eq $ButtonFolderName }
+
+    foreach ($Candidate in $Candidates) {
+        $Complete = $true
+        foreach ($RequiredFile in $RequiredFiles) {
+            if (!(Test-Path -LiteralPath (Join-Path $Candidate.FullName $RequiredFile) -PathType Leaf)) {
+                $Complete = $false
+                break
+            }
+        }
+        if ($Complete) {
+            return $Candidate.FullName
+        }
+    }
+
+    return $null
 }
 
 function Restore-PreviousFiles {
@@ -64,12 +109,17 @@ try {
     Write-Host '============================================================' -ForegroundColor Cyan
     Write-Host '                 QoL Tools - Public Updater' -ForegroundColor Cyan
     Write-Host '============================================================' -ForegroundColor Cyan
-    Write-Host ('Extension folder: ' + $ExtensionRoot)
+    Write-Host ('Updater location: ' + $PSScriptRoot)
+    Write-Host ('Extension folder: ' + $(if ($ExtensionRoot) { $ExtensionRoot } else { '<not found>' }))
     Write-Host 'Authentication: public GitHub download (no token required)' -ForegroundColor Gray
     Write-Host ''
 
+    if (!$ExtensionRoot) {
+        throw "Could not locate the extension root. Starting from the updater folder, no parent directory containing 'QoL Tools.Tab' was found."
+    }
+
     if (!(Test-Path -LiteralPath (Join-Path $ExtensionRoot 'QoL Tools.Tab') -PathType Container)) {
-        throw "Could not find 'QoL Tools.Tab' next to the expected extension root. Please reinstall QoL Tools or check the button location."
+        throw "Could not find 'QoL Tools.Tab' in the detected extension root: $ExtensionRoot"
     }
 
     New-Item -ItemType Directory -Path $WorkRoot -Force | Out-Null
@@ -101,16 +151,17 @@ try {
     foreach ($FolderName in $ManagedFolders) {
         $Source = Join-Path $RepoRoot.FullName $FolderName
         if (!(Test-Path -LiteralPath $Source -PathType Container)) {
-            throw "Required repository folder '$FolderName' is missing."
+            throw "Required repository folder '$FolderName' is missing. No installed files have been changed."
         }
     }
 
-    $RequiredButton = Join-Path $RepoRoot.FullName 'QoL Tools.Tab\UPDATE.panel\Update QoL Tools.pushbutton'
-    foreach ($RequiredFile in @('bundle.yaml', 'script.py', 'icon.png', 'Update-QoL-Tools.ps1')) {
-        if (!(Test-Path -LiteralPath (Join-Path $RequiredButton $RequiredFile) -PathType Leaf)) {
-            throw "The downloaded repository is missing the updater component '$RequiredFile'. No installed files have been changed."
-        }
+    $SourceTab = Join-Path $RepoRoot.FullName 'QoL Tools.Tab'
+    $SourceUpdaterButton = Find-UpdaterButton -TabRoot $SourceTab
+    if (!$SourceUpdaterButton) {
+        throw "The downloaded repository does not contain a complete '$ButtonFolderName' component under 'QoL Tools.Tab\UPDATE.panel'. Expected files: $($RequiredFiles -join ', '). No installed files have been changed."
     }
+
+    Write-Info ('Updater component found: ' + $SourceUpdaterButton.Substring($SourceTab.Length).TrimStart('\'))
 
     # Back up all currently managed folders before modifying the installation.
     Write-Info 'Creating a backup of the current installation...'
@@ -124,8 +175,7 @@ try {
         }
     }
 
-    # Replace both managed folders. They are the complete extension payload;
-    # root-level repository/developer files are intentionally not installed.
+    # Replace only the managed extension payload folders.
     $InstallStarted = $true
     Write-Info 'Installing the latest QoL Tools files...'
 
@@ -137,12 +187,11 @@ try {
         Copy-Item -LiteralPath (Join-Path $RepoRoot.FullName $FolderName) -Destination $Destination -Recurse -Force
     }
 
-    # Confirm that the button components are now present in the installed copy.
-    $InstalledButton = Join-Path $ExtensionRoot 'QoL Tools.Tab\UPDATE.panel\Update QoL Tools.pushbutton'
-    foreach ($RequiredFile in @('bundle.yaml', 'script.py', 'icon.png', 'Update-QoL-Tools.ps1')) {
-        if (!(Test-Path -LiteralPath (Join-Path $InstalledButton $RequiredFile) -PathType Leaf)) {
-            throw "Post-installation verification failed: '$RequiredFile' is missing."
-        }
+    # Confirm the installed updater component exists at its repository-defined location.
+    $InstalledTab = Join-Path $ExtensionRoot 'QoL Tools.Tab'
+    $InstalledUpdaterButton = Find-UpdaterButton -TabRoot $InstalledTab
+    if (!$InstalledUpdaterButton) {
+        throw "Post-installation verification failed: the '$ButtonFolderName' component or one of its required files is missing."
     }
 
     Write-Host ''

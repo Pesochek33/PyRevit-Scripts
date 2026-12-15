@@ -1,0 +1,6 @@
+title: Reload pyRevit
+tooltip: |
+  Reload pyRevit.
+
+  Rebuilds the pyRevit ribbon and reloads
+  all installed extensions.

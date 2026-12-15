@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Stair Check
 
 Checks component-based stairs against riser / tread / Blondel limits
@@ -273,7 +273,11 @@ def is_script_red_override(s, solid_fill_id):
 # ============================================================
 # CHECK MODE
 # ============================================================
-for stair in selected_stairs
+# These collections must exist before the checking loop.
+results = []
+failed = []
+
+for stair in selected_stairs:
     stair_id = stair.Id
     level_name = get_level_name(stair)
     components = get_stair_component_ids(stair)
@@ -361,7 +365,7 @@ if can_apply_graphics and results:
     elif failed:
         highlight_message = "Incorrect stairs highlighted RED in active view: " + view.Name
     else:
-        highlight_message = ("All selected stairs passed. Previous script-generated "
+        highlight_message = ("All selected stairs passed. Previous script-generated " 
                              "red highlights cleared in: " + view.Name)
 
 elif not can_apply_graphics and results:
@@ -369,7 +373,7 @@ elif not can_apply_graphics and results:
                          "Checks completed, but red highlighting was not applied.")
 
 # ============================================================
-# OUTPUT (replaces OUT[] and the Watch nodes)
+# OUTPUT
 # ============================================================
 total = len(results)
 failed_count = len(failed)

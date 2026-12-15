@@ -1,0 +1,5 @@
+title: Check Dist
+tooltip: Checks non whole distances.
+
+engine:
+  automate: false

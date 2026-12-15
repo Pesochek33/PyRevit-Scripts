@@ -8,7 +8,10 @@ TAB 2 - LINK TRANSFER: choose one source view and one or more target views,
   then copy link display settings. The linked view / display mode is retained
   on each target by default; transfer it from the source only when requested.
 
-In the target-view lists, click a checkbox or its view name to tick / untick;
+In the Link Manager, the views SELECTED (highlighted) on the left are the targets
+(Ctrl/Shift-click or Ctrl+A for several). Views with queued changes are coloured;
+views with the same queued change share a colour and are grouped at the top.
+In the Link Transfer target list, click a checkbox or its view name to tick / untick;
 Ctrl-click / Shift-click select several rows without ticking. Ctrl+A selects
 all rows. The source-view list uses a single highlighted selection.
 
@@ -39,7 +42,7 @@ from System.Windows.Forms import (
     CheckBox, MessageBox, MessageBoxButtons, MessageBoxIcon, TabControl,
     TabPage, ScrollBars, ListView, ListViewItem, ColumnHeaderStyle, ImageList,
     ColorDepth, Keys, Control, MouseButtons, ListViewHitTestLocations,
-    TextRenderer, View as WinView
+    TextRenderer, View as WinView, Timer
 )
 from System.Drawing import (
     Point, Size, Font, FontStyle, Color, Bitmap, Graphics, Pen, SolidBrush)
@@ -446,7 +449,7 @@ def button(parent, text, x, y, w, h=28, anchor=None):
 class TargetPicker(object):
     """Searchable checklist containing every eligible project view."""
     def __init__(self, parent, x, y, w, h, on_changed,
-                 title="Target Views", initial_keys=None):
+                 title="Target Views", initial_keys=None, toggle_on_text=True):
         self.on_changed = on_changed
         self.title = title
         self.checked_view_keys = set(initial_keys or [])
@@ -461,7 +464,8 @@ class TargetPicker(object):
         self.clear_button = button(self.group, "Clear", w - 82, 20, 72, 26,
                                    AnchorStyles.Top | AnchorStyles.Right)
         self.view_list = CheckList(self.group, 10, 52, w - 20, h - 62,
-                                   ALL_ANCHOR, self._views_toggled)
+                                   ALL_ANCHOR, self._views_toggled,
+                                   toggle_on_text=toggle_on_text)
 
         self.search.TextChanged += (lambda sender, args: self.populate_views())
         self.tick_button.Click += self._tick_all_listed
@@ -603,6 +607,216 @@ class SourceViewPicker(object):
 
 
 # ---------------------------------------------------------------------
+# Link Manager view list: the SELECTED (highlighted) rows are the targets.
+# Views with queued changes get a colour swatch + tinted row; views with the
+# same queued change share a colour and are grouped together at the top.
+# ---------------------------------------------------------------------
+SWATCH_COLORS = [(230, 126, 34), (46, 134, 222), (39, 174, 96), (155, 89, 182),
+                 (231, 76, 60), (22, 160, 133), (214, 170, 10), (214, 51, 132),
+                 (121, 85, 72), (96, 125, 139)]
+signature_groups = {}      # change signature -> group number (stable colour)
+
+
+def swatch_back_color(group):
+    r, g, b = SWATCH_COLORS[group % len(SWATCH_COLORS)]
+    return Color.FromArgb(int(r * 0.22 + 255 * 0.78), int(g * 0.22 + 255 * 0.78),
+                          int(b * 0.22 + 255 * 0.78))
+
+
+def make_swatch_images():
+    """Index 0 = empty (keeps text aligned), 1.. = palette swatches."""
+    images = ImageList()
+    images.ImageSize = Size(16, 16)
+    images.ColorDepth = ColorDepth.Depth32Bit
+    blank = Bitmap(16, 16)
+    gfx = Graphics.FromImage(blank)
+    gfx.Clear(Color.Transparent)
+    gfx.Dispose()
+    images.Images.Add(blank)
+    for r, g, b in SWATCH_COLORS:
+        bmp = Bitmap(16, 16)
+        gfx = Graphics.FromImage(bmp)
+        gfx.Clear(Color.Transparent)
+        gfx.FillRectangle(SolidBrush(Color.FromArgb(r, g, b)), 1, 2, 13, 12)
+        gfx.DrawRectangle(Pen(Color.FromArgb(70, 70, 70), 1.0), 1, 2, 13, 12)
+        gfx.Dispose()
+        images.Images.Add(bmp)
+    return images
+
+
+def view_change_signature(view_key):
+    """Hashable description of everything queued for a view (empty = no changes)."""
+    items = []
+    for link_key, state in pending.get(view_key, {}).items():
+        items.append((link_key, "visibility", str(bool(state[1]))))
+    for link_key, state in pending_link_views.get(view_key, {}).items():
+        linked_id = state[2]
+        items.append((link_key, str(state[1]),
+                      str(element_id_value(linked_id) if linked_id is not None else -1)))
+    return tuple(sorted(items))
+
+
+def view_change_group(signature):
+    if signature not in signature_groups:
+        signature_groups[signature] = len(signature_groups)
+    return signature_groups[signature]
+
+
+class ViewSelectList(object):
+    """Searchable multi-select list of project views (no checkboxes)."""
+    def __init__(self, parent, x, y, w, h, on_changed,
+                 title="Project Views", initial_keys=None):
+        self.on_changed = on_changed
+        self.title = title
+        self.selected_keys = set(initial_keys or [])
+        self.view_choices = []
+        self.views = []
+        self.loading = False
+
+        self.group = add(parent, GroupBox(), x, y, w, h, ALL_ANCHOR)
+        self.group.Text = title
+        self.search = add(self.group, TextBox(), 10, 22, max(120, w - 178), 24, TOP_LR)
+        self.select_all_button = button(self.group, "Select all", w - 160, 20, 70, 26,
+                                        AnchorStyles.Top | AnchorStyles.Right)
+        self.clear_button = button(self.group, "Clear", w - 82, 20, 72, 26,
+                                   AnchorStyles.Top | AnchorStyles.Right)
+
+        lv = ListView()
+        lv.Location = Point(10, 52)
+        lv.Size = Size(w - 20, h - 62)
+        lv.Anchor = ALL_ANCHOR
+        lv.View = WinView.Details
+        lv.HeaderStyle = getattr(ColumnHeaderStyle, "None")
+        lv.Columns.Add("", 600)
+        lv.MultiSelect = True
+        lv.FullRowSelect = True
+        lv.HideSelection = False
+        lv.CheckBoxes = False
+        lv.LabelEdit = False
+        lv.SmallImageList = make_swatch_images()
+        lv.SelectedIndexChanged += self._selection_changed
+        lv.KeyDown += self._key_down
+        self.group.Controls.Add(lv)
+        self.lv = lv
+
+        # selecting many rows fires many events: refresh the link list once
+        self.timer = Timer()
+        self.timer.Interval = 150
+        self.timer.Tick += self._timer_tick
+
+        self.search.TextChanged += (lambda sender, args: self.populate_views())
+        self.select_all_button.Click += self._select_all_listed
+        self.clear_button.Click += self._clear_listed
+
+    def layout(self, x, y, w, h):
+        self.group.Location = Point(x, y)
+        self.group.Size = Size(w, h)
+        self.search.Width = max(120, w - 178)
+        self.select_all_button.Location = Point(w - 160, 20)
+        self.clear_button.Location = Point(w - 82, 20)
+        self.lv.Size = Size(w - 20, h - 62)
+
+    def populate_views(self, notify=True):
+        tokens = tokens_of(self.search.Text)
+        shown = [r for r in view_records if matches_all(tokens, r["label"])]
+        changed, plain = [], []
+        for record in shown:
+            signature = view_change_signature(record["key"])
+            if signature:
+                changed.append((view_change_group(signature), record))
+            else:
+                plain.append(record)
+        changed.sort(key=lambda pair: pair[0])      # stable: keeps view order inside a group
+        ordered = changed + [(-1, record) for record in plain]
+
+        lv = self.lv
+        self.loading = True
+        lv.BeginUpdate()
+        lv.Items.Clear()
+        self.view_choices = [record for group, record in ordered]
+        widest = 0
+        first_selected = -1
+        for index, (group, record) in enumerate(ordered):
+            queued = (len(pending.get(record["key"], {}))
+                      + len(pending_link_views.get(record["key"], {})))
+            text = record["label"]
+            if queued:
+                text += "   [{} queued]".format(queued)
+            item = ListViewItem(text)
+            item.UseItemStyleForSubItems = True
+            if group >= 0:
+                item.ImageIndex = 1 + (group % len(SWATCH_COLORS))
+                item.BackColor = swatch_back_color(group)
+            else:
+                item.ImageIndex = 0
+            lv.Items.Add(item)
+            try:
+                widest = max(widest, TextRenderer.MeasureText(text, lv.Font).Width)
+            except Exception:
+                widest = max(widest, 7 * len(text))
+            if record["key"] in self.selected_keys:
+                item.Selected = True
+                if first_selected < 0:
+                    first_selected = index
+        lv.Columns[0].Width = max(widest + 60, lv.ClientSize.Width)
+        lv.EndUpdate()
+        if first_selected >= 0:
+            try:
+                lv.EnsureVisible(first_selected)
+            except Exception:
+                pass
+        self.loading = False
+        self._recompute(notify)
+
+    def _recompute(self, notify):
+        self.views = [all_views_by_key[r["key"]] for r in view_records
+                      if r["key"] in self.selected_keys and r["key"] in all_views_by_key]
+        self.group.Text = "{} - {} selected ({} shown)   [T] = template, colour = queued change".format(
+            self.title, len(self.views), len(self.view_choices))
+        if notify:
+            self.on_changed()
+
+    def _selection_changed(self, sender, args):
+        if self.loading:
+            return
+        for index, item in enumerate(self.lv.Items):
+            if index >= len(self.view_choices):
+                break
+            key = self.view_choices[index]["key"]
+            if item.Selected:
+                self.selected_keys.add(key)
+            else:
+                self.selected_keys.discard(key)
+        self._recompute(False)
+        self.timer.Stop()
+        self.timer.Start()
+
+    def _timer_tick(self, sender, args):
+        self.timer.Stop()
+        self.on_changed()
+
+    def _key_down(self, sender, e):
+        if e.Control and e.KeyCode == Keys.A:
+            self.loading = True
+            for item in self.lv.Items:
+                item.Selected = True
+            self.loading = False
+            self._selection_changed(None, None)
+            e.Handled = True
+            e.SuppressKeyPress = True
+
+    def _select_all_listed(self, sender, args):
+        for record in self.view_choices:
+            self.selected_keys.add(record["key"])
+        self.populate_views()
+
+    def _clear_listed(self, sender, args):
+        for record in self.view_choices:
+            self.selected_keys.discard(record["key"])
+        self.populate_views()
+
+
+# ---------------------------------------------------------------------
 # State (everything is queued until Apply)
 # pending[viewKey][linkKey] = (linkTypeId, visible)
 # pending_link_views[viewKey][linkKey] = (linkTypeId, mode, linkedViewId)
@@ -680,14 +894,19 @@ def vis_views():
     return picker_vis.views
 
 
+def refresh_view_colors():
+    """Re-colour / re-group the left view list after queued changes changed."""
+    picker_vis.populate_views(notify=False)
+
+
 # =====================================================================
 # TAB 1 - Link Manager
 # =====================================================================
 RX = 430       # right-hand panel x
 RW = 790       # right-hand panel width
 
-label(tab_vis, "Tick the box = link visible in the target views (mixed = differs). Click a NAME to select "
-               "the row, then choose its linked view below.", RX, 8, RW, 20, gray=True)
+label(tab_vis, "Select views on the left (Ctrl/Shift-click). Tick box = link visible in them (mixed = differs). "
+               "Click a link NAME to choose its linked view.", RX, 8, RW, 20, gray=True)
 show_hidden_links_checkbox = check_box(tab_vis, "Show links hidden in ALL target views", RX, 32)
 filter_label = label(tab_vis, "Filter links:", RX + 470, 35, 70, 18)
 link_filter = add(tab_vis, TextBox(), RX + 540, 31, 250, 24)
@@ -879,6 +1098,7 @@ def on_link_toggled(indices, new_state):
     status_label.Text = "Pending: {} link(s) set to {} in {} view(s). Click Apply Changes to commit.".format(
         len(names), "visible" if new_state == 1 else "hidden", len(views))
     refresh_pending_label()
+    refresh_view_colors()
 
 
 link_list = CheckList(tab_vis, RX, 62, RW, 330, AnchorStyles.Top | AnchorStyles.Left, on_link_toggled,
@@ -926,6 +1146,7 @@ def on_set_link_view(sender, args):
     status_label.Text = "Pending: {} link(s) will use {} in {} view(s). Click Apply Changes to commit.".format(
         len(keys), "By Host View" if mode == "ByHostView" else "the chosen linked view", len(views))
     refresh_pending_label()
+    refresh_view_colors()
 
 
 def set_all_links(state):
@@ -948,6 +1169,7 @@ def on_keep_checked_only(sender, args):
     status_label.Text = ("Keep Ticked Only queued for {} view(s): fully ticked links stay visible; "
                          "mixed and unticked links are hidden.".format(len(views)))
     refresh_pending_label()
+    refresh_view_colors()
 
 
 def on_reset_views(sender, args):
@@ -956,8 +1178,9 @@ def on_reset_views(sender, args):
         pending.pop(vk, None)
         pending_link_views.pop(vk, None)
     load_links_for_views()
-    status_label.Text = "Queued visibility / source-view changes discarded for the target views."
+    status_label.Text = "Queued visibility / source-view changes discarded for the selected views."
     refresh_pending_label()
+    refresh_view_colors()
 
 
 # =====================================================================
@@ -1269,9 +1492,9 @@ tabs.SelectedIndexChanged += (lambda s, a: (layout_vis(), layout_copy()))
 # The Link Manager starts with the active view selected. The Link Transfer
 # target list starts empty to avoid an accidental bulk transfer.
 active_view_key = element_id_value(active_view.Id)
-picker_vis = TargetPicker(tab_vis, 8, 8, 410, 640, load_links_for_views,
-                          title="Project Views",
-                          initial_keys=[active_view_key])
+picker_vis = ViewSelectList(tab_vis, 8, 8, 410, 640, load_links_for_views,
+                            title="Project Views",
+                            initial_keys=[active_view_key])
 source_picker = SourceViewPicker(tab_copy, 8, 8, 600, 340, refresh_summary,
                                  initial_key=active_view_key)
 picker_copy = TargetPicker(tab_copy, 616, 8, 600, 340, update_copy_controls,
@@ -1450,7 +1673,15 @@ else:
                 record = link_record_by_key.get(link_key)
                 link_name = record["display"] if record else "Link id {}".format(link_key)
                 try:
-                    settings = RevitLinkGraphicsSettings()
+                    # start from the view's existing settings so filters, view range,
+                    # phase etc. are kept; only the display mode / linked view changes
+                    settings = None
+                    try:
+                        settings = view.GetLinkOverrides(link_id)
+                    except Exception:
+                        settings = None
+                    if settings is None:
+                        settings = RevitLinkGraphicsSettings()
                     if mode == "ByHostView":
                         settings.LinkVisibilityType = LinkVisibility.ByHostView
                     elif mode == "ByLinkView":

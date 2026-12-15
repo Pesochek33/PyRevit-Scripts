@@ -4,8 +4,8 @@
 Checks component-based stairs against riser / tread / Blondel limits
 and highlights failed stairs RED in the active view.
 
-Pick stairs when prompted. Choose "Clear red overrides" in the first
-dialog to reset the overrides instead of running the check.
+Select component-based stairs to check. Failed stairs are highlighted RED
+in the active view. Shift-click the button to remove this tool's red overrides.
 """
 # pyRevit CPython3 engine (pyRevit 5+, Revit 2025)
 #! python3
@@ -28,7 +28,7 @@ from Autodesk.Revit.DB.Architecture import Stairs
 from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectType
 from Autodesk.Revit.Exceptions import OperationCanceledException
 
-from pyrevit import forms, script
+from pyrevit import script
 
 # ============================================================
 # SETTINGS
@@ -53,19 +53,6 @@ uidoc = __revit__.ActiveUIDocument
 doc = uidoc.Document
 view = doc.ActiveView
 output = script.get_output()
-
-# ============================================================
-# INPUT (replaces the Dynamo boolean node)
-# ============================================================
-choice = forms.alert(
-    "What do you want to do?",
-    title="Stair Check",
-    options=["Check stairs", "Clear red overrides"],
-)
-if not choice:
-    script.exit()
-reset_overrides = (choice == "Clear red overrides")
-
 
 # ============================================================
 # HELPERS
@@ -125,12 +112,7 @@ selection_cancelled = False
 selection_error = None
 
 try:
-    prompt = (
-        "Select component-based stairs whose graphic overrides should be reset. "
-        "Press Finish when done."
-        if reset_overrides else
-        "Select component-based stairs to check. Press Finish when done."
-    )
+    prompt = "Select component-based stairs to check. Press Finish when done."
     refs = uidoc.Selection.PickObjects(
         ObjectType.Element, StairSelectionFilter(), prompt)
 
@@ -289,56 +271,9 @@ def is_script_red_override(s, solid_fill_id):
 
 
 # ============================================================
-# RESET MODE
-# ============================================================
-run_mode = "reset" if reset_overrides else "check"
-reset_is_ready = (reset_overrides and bool(selected_stairs)
-                  and not selection_error and not selection_cancelled)
-
-results = []
-failed = []
-reset_message = ""
-reset_errors = []
-reset_target_count = 0
-reset_stair_ids = []
-
-if reset_is_ready:
-    if not can_apply_graphics:
-        reset_message = ("The active view does not support element graphic overrides. "
-                         "No overrides were reset.")
-    else:
-        reset_targets = {}
-        for st in selected_stairs:
-            reset_stair_ids.append(str(st.Id))
-            for eid in get_stair_component_ids(st):
-                reset_targets[str(eid)] = eid
-
-        t = Transaction(doc, "Reset stair overrides")
-        t.Start()
-        try:
-            for eid in reset_targets.values():
-                try:
-                    view.SetElementOverrides(eid, OverrideGraphicSettings())
-                    reset_target_count += 1
-                except Exception as ex:
-                    reset_errors.append("Element " + str(eid) + ": " + str(ex))
-            t.Commit()
-        except Exception:
-            t.RollBack()
-            raise
-
-        if reset_errors:
-            reset_message = ("Reset overrides on " + str(reset_target_count) +
-                             " elements. " + str(len(reset_errors)) +
-                             " elements could not be reset.")
-        else:
-            reset_message = ("Graphic overrides reset on " + str(reset_target_count) +
-                             " selected stair elements and components in: " + view.Name)
-
-# ============================================================
 # CHECK MODE
 # ============================================================
-for stair in (selected_stairs if run_mode == "check" else []):
+for stair in selected_stairs
     stair_id = stair.Id
     level_name = get_level_name(stair)
     components = get_stair_component_ids(stair)
@@ -396,10 +331,7 @@ for stair in (selected_stairs if run_mode == "check" else []):
 # ============================================================
 highlight_message = ""
 
-if reset_is_ready:
-    highlight_message = reset_message
-
-elif can_apply_graphics and results:
+if can_apply_graphics and results:
     solid_fill_id = find_solid_fill()
     red_settings = make_red_override(solid_fill_id)
     override_errors = []
@@ -448,23 +380,6 @@ if selection_error:
 
 elif selection_cancelled:
     output.print_md("# ⚠️ SELECTION CANCELLED\n\nNo stairs were checked.")
-
-elif reset_is_ready:
-    output.print_md("# GRAPHIC OVERRIDES RESET")
-    output.print_md("**Active view:** " + view.Name)
-    output.print_md("**Selected stairs:** " + str(len(reset_stair_ids)))
-    output.print_md("**Elements reset:** " + str(reset_target_count))
-    output.print_md("## Selected stair IDs")
-    for sid in reset_stair_ids:
-        output.print_md("- " + output.linkify(ElementId(int(sid)), sid))
-    if reset_errors:
-        output.print_md("## Elements with errors")
-        for e in reset_errors:
-            output.print_md("- " + e)
-    elif not can_apply_graphics:
-        output.print_md(reset_message)
-    else:
-        output.print_md("✅ Element-specific graphic overrides were reset.")
 
 elif total == 0:
     output.print_md("# ⚠️ NO STAIRS SELECTED\n\nSelect component-based stairs and run again.")

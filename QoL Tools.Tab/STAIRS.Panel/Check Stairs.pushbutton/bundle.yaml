@@ -1,5 +1,9 @@
 title: Check Stairs
-tooltip: Check Stairs.
+tooltip: |
+  Check selected component-based stairs against riser, tread, and Blondel limits.
+  Failed stairs are highlighted RED in the active view.
 
+  Shift-Click:
+  Remove this tool's red overrides from selected stairs and their components.
 engine:
   automate: false

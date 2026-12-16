@@ -649,7 +649,6 @@ def confirm(text, title="QoL Tools"):
 _OUTPUT_RENDER_METHODS = frozenset((
     "print_md", "print_html", "print_code", "print_table",
     "print_html_table", "print_image", "print_rst", "print_json",
-    "set_title",
 ))
 
 
@@ -666,6 +665,7 @@ class _LazyStyledOutput(object):
         self._output = output
         self._css = css
         self._style_applied = False
+        self._pending_title = None
 
     def _ensure_style(self):
         if self._style_applied:
@@ -681,8 +681,23 @@ class _LazyStyledOutput(object):
                 # A styling failure must not stop the actual report.
                 pass
 
+        # set_title accesses the underlying output window too. Apply it only
+        # after the first real report write, so title-only commands stay silent.
+        if self._pending_title is not None:
+            args, kwargs = self._pending_title
+            self._pending_title = None
+            try:
+                self._output.set_title(*args, **kwargs)
+            except Exception:
+                pass
+
     def __getattr__(self, name):
         member = getattr(self._output, name)
+        if name == "set_title" and callable(member):
+            def defer_title(*args, **kwargs):
+                self._pending_title = (args, kwargs)
+                return None
+            return defer_title
         if name in _OUTPUT_RENDER_METHODS and callable(member):
             def styled_call(*args, **kwargs):
                 self._ensure_style()

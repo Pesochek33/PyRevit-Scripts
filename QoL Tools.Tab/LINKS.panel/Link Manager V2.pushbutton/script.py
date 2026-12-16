@@ -45,7 +45,7 @@ from System.Windows.Forms import (
     TextRenderer, View as WinView, Timer
 )
 from System.Drawing import (
-    Point, Size, Font, FontStyle, Color, Bitmap, Graphics, Pen, SolidBrush)
+    Point, Size, Rectangle, Font, FontStyle, Color, Bitmap, Graphics, Pen, SolidBrush)
 
 import sys
 
@@ -324,7 +324,9 @@ class CheckList(object):
         lv.HideSelection = False
         lv.CheckBoxes = False
         lv.LabelEdit = False
+        lv.OwnerDraw = True
         lv.StateImageList = make_state_images()
+        lv.DrawSubItem += self._draw_subitem
         # Windows collapses a multi-selection to the clicked row before
         # MouseDown is raised, so remember what was selected before the click.
         self.before_click = []
@@ -335,6 +337,44 @@ class CheckList(object):
         lv.KeyDown += self._key_down
         parent.Controls.Add(lv)
         self.lv = lv
+
+    def _draw_subitem(self, sender, event):
+        """Draw checklist rows with Graphite surfaces and orange selection."""
+        selected = bool(event.Item.Selected)
+        if selected:
+            row_back = qol_ui.blend((255, 166, 65), 0.24, "field")
+        else:
+            row_back = qol_ui.color("field")
+        event.Graphics.FillRectangle(SolidBrush(row_back), event.Bounds)
+
+        text_left = event.Bounds.X + 5
+        if event.ColumnIndex == 0:
+            try:
+                state_index = int(event.Item.StateImageIndex)
+                if state_index >= 0 and sender.StateImageList is not None:
+                    state_image = sender.StateImageList.Images[state_index]
+                    image_y = event.Bounds.Y + max(0, (event.Bounds.Height - 16) // 2)
+                    event.Graphics.DrawImage(
+                        state_image, event.Bounds.X + 4, image_y, 16, 16)
+                    text_left = event.Bounds.X + 25
+            except Exception:
+                pass
+
+        text_bounds = Rectangle(
+            text_left, event.Bounds.Y + 1,
+            max(1, event.Bounds.Right - text_left - 4),
+            max(1, event.Bounds.Height - 2))
+        TextRenderer.DrawText(
+            event.Graphics, str(event.SubItem.Text), sender.Font,
+            text_bounds, qol_ui.color("text"),
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter
+            | TextFormatFlags.EndEllipsis)
+        if selected:
+            border_pen = Pen(qol_ui.color("accent"), 1.0)
+            event.Graphics.DrawRectangle(
+                border_pen, event.Bounds.X, event.Bounds.Y,
+                max(0, event.Bounds.Width - 1), max(0, event.Bounds.Height - 1))
+            border_pen.Dispose()
 
     def set_items(self, entries):
         """entries: [(text, state)]"""

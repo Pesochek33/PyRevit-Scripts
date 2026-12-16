@@ -582,7 +582,7 @@ def ask_settings(sheet, items):
         centred.Trimming = SD.StringTrimming.EllipsisCharacter
         for number, (item, box, tag) in enumerate(shapes, 1):
             area = rect(box)
-            g.FillRectangle(SD.SolidBrush(qol_ui.blend((90, 160, 210), 0.30)), area)
+            g.FillRectangle(SD.SolidBrush(qol_ui.blend((255, 166, 65), 0.24)), area)
             g.DrawRectangle(SD.Pen(qol_ui.color("accent"), 1.5), area)
             g.DrawString(u"{}. {}".format(number, item["view_name"]), qol_ui.font(8.0),
                          SD.SolidBrush(qol_ui.color("text")),

@@ -386,6 +386,7 @@ def _rounded_path(x, y, width, height, radius):
 # role colour set in style_button is unchanged.
 _BUTTON_RADIUS = {}
 _BUTTON_STATE = {}
+_BUTTON_ROLE = {}
 _SMOOTH_BUTTONS = set()
 
 
@@ -415,6 +416,10 @@ def _paint_smooth_button(sender, event):
             fill = flat.MouseOverBackColor
         else:
             fill = sender.BackColor
+        # Apply / Cancel style buttons: the edge follows the button colour
+        # instead of a contrasting outline.
+        if _BUTTON_ROLE.get(id(sender)) in ("approve", "refuse"):
+            edge = fill
 
     border = int(flat.BorderSize)
     half = border / 2.0
@@ -435,6 +440,23 @@ def _paint_smooth_button(sender, event):
         brush.Dispose()
         path.Dispose()
 
+    caption = str(sender.Text).strip()
+    if caption in ("+", "-", u"\u2212"):
+        # Tiny +/- buttons: draw the symbol as anti-aliased lines. Text drawing
+        # pads and ellipsises ("-...") in a 24 px button and is not smoothed.
+        cx, cy = width / 2.0, height / 2.0
+        arm = max(2.5, min(width, height) * 0.22)
+        pen = SD.Pen(text_color, float(max(1.6, dpi_value(sender, 2))))
+        try:
+            pen.StartCap = SDD2.LineCap.Round
+            pen.EndCap = SDD2.LineCap.Round
+            graphics.DrawLine(pen, cx - arm, cy, cx + arm, cy)
+            if caption == "+":
+                graphics.DrawLine(pen, cx, cy - arm, cx, cy + arm)
+        finally:
+            pen.Dispose()
+        return
+
     pad = dpi_value(sender, 6)
     WF.TextRenderer.DrawText(
         graphics, str(sender.Text), sender.Font,
@@ -442,7 +464,7 @@ def _paint_smooth_button(sender, event):
         text_color, fill,
         WF.TextFormatFlags.HorizontalCenter | WF.TextFormatFlags.VerticalCenter
         | WF.TextFormatFlags.SingleLine | WF.TextFormatFlags.EndEllipsis
-        | WF.TextFormatFlags.HidePrefix)
+        | WF.TextFormatFlags.HidePrefix | WF.TextFormatFlags.NoPadding)
 
 
 def _install_smooth_button(button, radius):
@@ -549,8 +571,106 @@ def style_button(button, role=None):
         button.FlatAppearance.MouseDownBackColor = color("button_pressed")
         radius = 12
 
+    _BUTTON_ROLE[id(button)] = role
     _install_smooth_button(button, radius)
 
+
+
+# ---------------------------------------------------------------------
+# Softly rounded lists
+# ---------------------------------------------------------------------
+LIST_RADIUS = 6                 # design pixels: "a little"
+_LIST_CHILDREN = {}             # id(parent) -> lists drawn with a rounded frame
+_LIST_HOOKED = set()
+
+
+def _round_list_region(control):
+    """Clip a list to a rounded rectangle (the frame ring hides the jagged edge)."""
+    try:
+        width, height = int(control.Width), int(control.Height)
+        if width < 4 or height < 4:
+            return
+        radius = min(dpi_value(control, LIST_RADIUS), height // 2, width // 2)
+        path = _rounded_path(0, 0, width, height, radius)
+        old_region = control.Region
+        control.Region = SD.Region(path)
+        path.Dispose()
+        if old_region is not None:
+            old_region.Dispose()
+    except Exception:
+        pass
+
+
+def _paint_list_rings(parent, event):
+    """Anti-aliased rounded border around each list, painted on its parent.
+
+    The ring is centred on the clipped edge: the inner half is hidden behind
+    the list, the outer half is smooth, and together they cover the stair-step
+    edge that a clipping region always leaves.
+    """
+    graphics = event.Graphics
+    set_graphics_quality(graphics, False)
+    pen = SD.Pen(color("border"), float(max(2, dpi_value(parent, 2))))
+    try:
+        for control in list(_LIST_CHILDREN.get(id(parent), [])):
+            try:
+                if control.Parent is not parent or not control.Visible:
+                    continue
+                bounds = control.Bounds
+                radius = min(dpi_value(parent, LIST_RADIUS),
+                             int(bounds.Height) // 2, int(bounds.Width) // 2)
+                path = _rounded_path(bounds.X, bounds.Y, bounds.Width, bounds.Height, radius)
+                try:
+                    graphics.DrawPath(pen, path)
+                finally:
+                    path.Dispose()
+            except Exception:
+                pass
+    finally:
+        pen.Dispose()
+
+
+def _register_list(control):
+    """Give a list rounded corners and a smooth frame (idempotent)."""
+    key = id(control)
+    try:
+        control.BorderStyle = getattr(WF.BorderStyle, "None")   # the ring is the border
+    except Exception:
+        pass
+    _round_list_region(control)
+
+    def attach_parent():
+        parent = control.Parent
+        if parent is None:
+            return
+        members = _LIST_CHILDREN.setdefault(id(parent), [])
+        if control not in members:
+            members.append(control)
+        if id(parent) not in _LIST_HOOKED:
+            _LIST_HOOKED.add(id(parent))
+            parent.Paint += _paint_list_rings
+        parent.Invalidate()
+
+    if key not in _LIST_HOOKED:
+        _LIST_HOOKED.add(key)
+
+        def on_resize(sender, args):
+            _round_list_region(sender)
+            if sender.Parent is not None:
+                sender.Parent.Invalidate()
+
+        def on_move(sender, args):
+            if sender.Parent is not None:
+                sender.Parent.Invalidate()
+
+        def on_parent(sender, args):
+            attach_parent()
+
+        control.SizeChanged += on_resize
+        control.LocationChanged += on_move
+        control.VisibleChanged += on_move
+        control.ParentChanged += on_parent
+    attach_parent()
 
 
 _CONTROL_DRAW_HOOKS = set()
@@ -747,6 +867,7 @@ def _style_one(control):
         control.RowHeadersDefaultCellStyle.ForeColor = color("text")
         control.AlternatingRowsDefaultCellStyle.BackColor = color("panel")
         _native_theme(control)
+        _register_list(control)
         return
 
     if isinstance(control, (WF.TextBox, WF.RichTextBox, WF.ListView)):
@@ -758,6 +879,8 @@ def _style_one(control):
             except Exception:
                 pass
         _native_theme(control)
+        if isinstance(control, WF.ListView):
+            _register_list(control)
         return
 
     if isinstance(control, WF.CheckedListBox):
@@ -772,6 +895,7 @@ def _style_one(control):
         except Exception:
             pass
         _native_theme(control)
+        _register_list(control)
         return
 
     if isinstance(control, WF.ListBox):
@@ -786,6 +910,7 @@ def _style_one(control):
         except Exception:
             pass
         _native_theme(control)
+        _register_list(control)
         return
 
     if isinstance(control, WF.TreeView):
@@ -800,6 +925,7 @@ def _style_one(control):
         except Exception:
             pass
         _native_theme(control)
+        _register_list(control)
         return
 
     if isinstance(control, WF.ComboBox):
@@ -839,11 +965,15 @@ def _style_one(control):
             # through getattr rather than invalid dotted syntax.
             no_border = getattr(WF.BorderStyle, "None")
             if control.BorderStyle != no_border:
-                control.BorderStyle = no_border
-                key = id(control)
-                if key not in _PANEL_BORDER_HOOKS:
-                    control.Paint += _draw_panel_border
-                    _PANEL_BORDER_HOOKS.add(key)
+                if control.AutoScroll:
+                    # a bordered scrolling panel is a list in all but name
+                    _register_list(control)
+                else:
+                    control.BorderStyle = no_border
+                    key = id(control)
+                    if key not in _PANEL_BORDER_HOOKS:
+                        control.Paint += _draw_panel_border
+                        _PANEL_BORDER_HOOKS.add(key)
         except Exception:
             pass
         _native_theme(control)

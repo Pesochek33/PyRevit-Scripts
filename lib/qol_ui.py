@@ -32,6 +32,7 @@ REFUSE_TEXTS = ("cancel", "no", "close", "back", "not now")
 GRAPHITE = {
     # Surfaces
     "bg": (22, 22, 22),
+    "footer": (34, 37, 35),  # approved subtle green-charcoal footer
     "panel": (32, 32, 32),
     "panel_alt": (37, 37, 37),
     "field": (42, 42, 42),
@@ -40,6 +41,7 @@ GRAPHITE = {
     "text": (242, 242, 242),
     "muted": (184, 184, 184),
     "border": (69, 69, 69),
+    "border_deep": (42, 46, 54),  # darker divider
 
     # Neutral controls
     "button": (51, 51, 51),

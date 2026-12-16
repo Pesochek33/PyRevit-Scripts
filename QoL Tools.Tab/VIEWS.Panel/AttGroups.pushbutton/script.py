@@ -1,5 +1,6 @@
-# -*- coding: utf-8 -*-
 #! python3
+# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """Attached Groups Selector
 
 Manage the visibility of attached Detail Group types belonging to Model Group

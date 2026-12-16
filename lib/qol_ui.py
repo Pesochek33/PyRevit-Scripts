@@ -23,7 +23,7 @@ except Exception:
 FONT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                          "fonts", "Huninn-Regular.ttf")
 
-APPROVE_TEXTS = ("run", "apply", "apply changes", "create floors", "create floor", "confirm", "save", "update", "continue", "ok", "yes")
+APPROVE_TEXTS = ("run", "apply", "apply changes", "create floors", "create floor", "confirm", "save", "update", "continue", "ok", "yes", "set for target views", "queue transfer")
 REFUSE_TEXTS = ("cancel", "no", "close", "back", "not now")
 
 # ---------------------------------------------------------------------

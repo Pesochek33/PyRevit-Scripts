@@ -235,8 +235,14 @@ def style_button(button, role=None):
         role = _button_role_from_text(button.Text)
     button.FlatStyle = WF.FlatStyle.Flat
     button.UseVisualStyleBackColor = False
-    # No bright/native outline around ordinary buttons.
+    # No bright/native outline around ordinary buttons. Also clear the
+    # WinForms default-button state explicitly; it can draw a thick ring
+    # even when FlatAppearance.BorderSize is zero.
     button.FlatAppearance.BorderSize = 0
+    try:
+        button.NotifyDefault(False)
+    except Exception:
+        pass
 
     if role == "approve":
         button.BackColor = color("approve")
@@ -627,10 +633,61 @@ def confirm(text, title="QoL Tools"):
 # ---------------------------------------------------------------------
 # pyRevit HTML output styling
 # ---------------------------------------------------------------------
+_OUTPUT_RENDER_METHODS = frozenset((
+    "print_md", "print_html", "print_code", "print_table",
+    "print_html_table", "print_image", "print_rst", "print_json",
+    "set_title",
+))
+
+
+class _LazyStyledOutput(object):
+    """Apply report CSS only when the script actually writes output.
+
+    Calling output.add_style() during command initialization starts the
+    pyRevit output renderer and can leave an empty second window when the
+    command later exits without producing a report. This proxy delays that
+    call until the first output operation.
+    """
+
+    def __init__(self, output, css):
+        self._output = output
+        self._css = css
+        self._style_applied = False
+
+    def _ensure_style(self):
+        if self._style_applied:
+            return
+
+        self._style_applied = True
+        try:
+            self._output.add_style(self._css)
+        except Exception:
+            try:
+                self._output.inject_to_head("style", self._css)
+            except Exception:
+                # A styling failure must not stop the actual report.
+                pass
+
+    def __getattr__(self, name):
+        member = getattr(self._output, name)
+        if name in _OUTPUT_RENDER_METHODS and callable(member):
+            def styled_call(*args, **kwargs):
+                self._ensure_style()
+                return member(*args, **kwargs)
+            return styled_call
+        return member
+
+
 def style_output(output):
-    """Apply the fixed Graphite palette to a pyRevit HTML report window."""
+    """Return a proxy that styles reports only when content is written.
+
+    Assign the returned value:
+        output = qol_ui.style_output(output)
+    """
     if output is None:
-        return False
+        return None
+    if isinstance(output, _LazyStyledOutput):
+        return output
 
     css = """
     :root {
@@ -696,15 +753,7 @@ def style_output(output):
     }
     """
 
-    try:
-        output.add_style(css)
-        return True
-    except Exception:
-        try:
-            output.inject_to_head("style", css)
-            return True
-        except Exception:
-            return False
+    return _LazyStyledOutput(output, css)
 
 
 # ---------------------------------------------------------------------

@@ -10,6 +10,7 @@ import clr
 clr.AddReference("System.Windows.Forms")
 clr.AddReference("System.Drawing")
 
+from System import Decimal
 import System.Drawing as SD
 import System.Windows.Forms as WF
 
@@ -124,9 +125,9 @@ add(box_fields, combo, 270, 54, 220, 26)
 
 label(box_fields, "NumericUpDown", 18, 98, 180)
 numeric = WF.NumericUpDown()
-numeric.Minimum = 0
-numeric.Maximum = 999
-numeric.Value = 42
+numeric.Minimum = Decimal(0)
+numeric.Maximum = Decimal(999)
+numeric.Value = Decimal(42)
 add(box_fields, numeric, 18, 120, 220, 26)
 
 label(box_fields, "DateTimePicker", 270, 98, 180)

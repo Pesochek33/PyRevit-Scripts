@@ -90,8 +90,8 @@ jobs:
           '@
           $python | python -
 
-      - name: Validate PowerShell syntax
-        shell: pwsh
+      - name: Validate PowerShell 5.1 syntax
+        shell: powershell
         run: |
           $files = Get-ChildItem -Path . -Recurse -File -Filter *.ps1
           $failed = $false

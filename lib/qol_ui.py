@@ -263,11 +263,11 @@ def style_button(button, role=None):
         button.FlatAppearance.MouseOverBackColor = color("button_hover")
         button.FlatAppearance.MouseDownBackColor = color("button_pressed")
 
-    _round_button(button, 6)
+    _round_button(button, 8)
     key = id(button)
     if key not in _ROUNDED_BUTTONS:
         def refresh_rounding(sender, args):
-            _round_button(sender, 6)
+            _round_button(sender, 8)
         button.SizeChanged += refresh_rounding
         _ROUNDED_BUTTONS.add(key)
 

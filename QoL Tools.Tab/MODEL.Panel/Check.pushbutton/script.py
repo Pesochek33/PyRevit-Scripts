@@ -3,31 +3,20 @@
 """Room Distance Check
 
 Workflow:
-  1. Select one or more Rooms (preselect them before running, or pick them
-     when prompted).
-  2. Read each Room's boundary and collect host-model boundary walls.
-  3. Check clear distances between opposing, parallel wall faces belonging
-     to the same Room. Findings are grouped by Room.
-  4. Optionally create Revit dimensions for non-whole-mm wall gaps in the
-     active plan view.
-  5. Check windows hosted in walls that bound the selected Rooms, including
-     width, height, sill height, clearances to host-wall ends, and clear gaps
-     between adjacent windows in the same wall.
-  6. Optionally check only the spacing between adjacent curtain-wall grid
-     lines on curtain walls that bound the selected Rooms.
-
-Curtain-wall panel sizes, wall lengths, wall-edge-to-first/last-grid distances,
-and existing dimension annotations are deliberately not checked.
+  1. "Select Rooms in Revit..." (or preselect them before running).
+  2. Clear distances between opposing walls of each Room.
+  3. Along every straight Room side: corner to door/window, and between
+     doors/windows.
+  4. Door and window width, height, sill height and head height.
+  5. Optionally spacing between adjacent curtain-wall grid lines.
+  6. "Place dimensions" dimensions the wrong values: distances and widths in a
+     plan view; sill, head and height in a section or elevation facing the wall.
 
 Limitations:
-  - Only host-model Walls are used as Room boundaries. Windows must be hosted
-    by one of those walls. Linked walls/windows, room-separation lines, columns,
-    and other non-Wall boundaries are ignored.
-  - Curved walls and non-parallel opposing wall faces are skipped for clear-gap
-    checks. The check is geometric, not a full room-dimensioning engine.
-  - Dimensions can only be created in a plan view and only when Revit accepts
-    the two wall-face references. Curtain-grid spacings are reported but are
-    not dimensioned by this option.
+  - Only host-model walls and the doors/windows hosted in them. Linked models,
+    curtain-wall doors and curved sides are not checked.
+  - Opening edges are taken from the family Width. A dimension is kept only if
+    the family's reference planes give the same value.
 """
 
 __title__ = "Whole Number\nCheck"
@@ -35,6 +24,7 @@ __author__ = ""
 
 import os
 import sys
+import uuid
 
 # Shared QoL Tools look (lib folder next to the .tab folder).
 _qol_root = os.path.dirname(os.path.abspath(__file__))
@@ -43,6 +33,9 @@ while not os.path.isdir(os.path.join(_qol_root, "lib")) and os.path.dirname(_qol
 sys.path.insert(0, os.path.join(_qol_root, "lib"))
 import qol_ui
 import qol_highlight
+import qol_roomcheck
+import importlib
+importlib.reload(qol_roomcheck)     # CPython keeps old lib copies in memory
 
 import clr
 clr.AddReference("RevitAPI")
@@ -53,11 +46,14 @@ clr.AddReference("System.Drawing")
 from System.Collections.Generic import List
 from Autodesk.Revit.DB import (
     BuiltInCategory, BuiltInParameter, Dimension, ElementId, FamilyInstance,
+    FamilyInstanceReferenceType,
     FilteredElementCollector, HostObjectUtils, Line, LocationPoint, PlanarFace,
-    ReferenceArray, ShellLayerType, SpatialElement, SpatialElementBoundaryLocation,
-    SpatialElementBoundaryOptions, StorageType, Transaction, ViewPlan, Wall,
+    ReferenceArray, ShellLayerType, SpatialElementBoundaryLocation,
+    SpatialElementBoundaryOptions, StorageType, Transaction, ViewPlan, ViewSection, Wall,
     WallKind, XYZ)
+from Autodesk.Revit.DB import Options
 from Autodesk.Revit.DB.Architecture import Room
+from Autodesk.Revit.UI.Selection import ObjectType, ISelectionFilter
 from Autodesk.Revit.Exceptions import OperationCanceledException
 from System.Windows.Forms import (
     Form, Label, TextBox, Button, GroupBox, CheckBox, DialogResult,
@@ -95,8 +91,12 @@ def idv(element_id):
         return int(element_id.IntegerValue)
 
 
+STEP = {"mm": 10.0}          # set from the options window
+
+
 def is_whole(value_mm, tol_mm):
-    return abs(value_mm - round(value_mm)) <= tol_mm
+    """"Whole" means a multiple of the chosen step (10 mm by default)."""
+    return qol_roomcheck.fits_step(value_mm, tol_mm, STEP["mm"])
 
 
 def room_label(room):
@@ -111,148 +111,64 @@ def room_label(room):
     return "{} - {}".format(number, name)
 
 
-def _room_contains_pick(room, point, active_level_id=None):
-    """Return True when a picked XY point falls inside this Room.
+class RoomSelectionFilter(ISelectionFilter):
+    # A unique namespace avoids Python.NET interface-type collisions on reruns.
+    __namespace__ = "QoLCheckDistRoomFilter_" + uuid.uuid4().hex
 
-    PickPoint does not use ISelectionFilter, so this works with CPython3.
-    Test the actual picked Z first, then several elevations inside the Room's
-    bounding box to handle plan views whose pick plane is not at room height.
-    """
-    try:
-        if active_level_id is not None and idv(room.LevelId) != idv(active_level_id):
-            return False
-    except Exception:
-        pass
-
-    z_values = []
-    try:
-        bbox = room.get_BoundingBox(None)
-        if bbox is not None:
-            z_min = bbox.Min.Z
-            z_max = bbox.Max.Z
-            if z_max <= z_min:
-                z_values.append((z_min + z_max) / 2.0)
-            else:
-                z_values.extend([
-                    min(max(point.Z, z_min + 0.02), z_max - 0.02),
-                    z_min + (z_max - z_min) * 0.25,
-                    z_min + (z_max - z_min) * 0.50,
-                    z_min + (z_max - z_min) * 0.75,
-                ])
-    except Exception:
-        pass
-    z_values.append(point.Z)
-
-    tested = set()
-    for z_value in z_values:
-        key = round(float(z_value), 5)
-        if key in tested:
-            continue
-        tested.add(key)
+    def AllowElement(self, element):
         try:
-            if room.IsPointInRoom(XYZ(point.X, point.Y, z_value)):
-                return True
+            return isinstance(element, Room)
         except Exception:
-            continue
-    return False
+            return False
+
+    def AllowReference(self, reference, position):
+        return False
 
 
-def select_rooms():
-    """Use preselected Rooms or click inside Rooms to add them.
-
-    This deliberately uses PickPoint instead of PickObjects + ISelectionFilter.
-    CPython's .NET interface bridge can reject Python implementations of
-    Autodesk.Revit.UI.Selection.ISelectionFilter. A point pick has no element
-    filter at all; the point is mapped back to a Room using IsPointInRoom.
-    Thus walls, windows, tags, and other model elements cannot be selected.
-    """
-    selected_rooms = []
-    seen = set()
-
-    # Respect real Room elements in the current Revit selection first.
-    for element_id in uidoc.Selection.GetElementIds():
+def unique_rooms(element_ids):
+    rooms, seen = [], set()
+    for element_id in element_ids:
         element = doc.GetElement(element_id)
-        if isinstance(element, Room):
-            key = idv(element.Id)
-            if key not in seen:
-                selected_rooms.append(element)
-                seen.add(key)
-    if selected_rooms:
-        return selected_rooms
+        if isinstance(element, Room) and idv(element.Id) not in seen:
+            seen.add(idv(element.Id))
+            rooms.append(element)
+    return rooms
 
-    # Revit's native collector cannot filter directly by Architecture.Room.
-    # Collect SpatialElement (a native API class), then retain actual Rooms.
-    available_rooms = [
-        element for element in
-        FilteredElementCollector(doc)
-        .OfClass(SpatialElement)
-        .WhereElementIsNotElementType()
-        if isinstance(element, Room)
-    ]
-    if not available_rooms:
-        alert("No Rooms were found in this project.")
-        return []
 
-    active_level_id = None
+def pick_rooms(previous_rooms):
+    """Pick Rooms the same way By Manual Offset does."""
     try:
-        active_level = doc.ActiveView.GenLevel
-        if active_level is not None:
-            active_level_id = active_level.Id
-    except Exception:
-        pass
-
-    ignored_points = 0
-    try:
-        while True:
-            point = uidoc.Selection.PickPoint(
-                "Click inside each Room to add it. Press ESC when you have finished.")
-            matches = [room for room in available_rooms
-                       if _room_contains_pick(room, point, active_level_id)]
-
-            if len(matches) == 1:
-                room = matches[0]
-                key = idv(room.Id)
-                if key not in seen:
-                    selected_rooms.append(room)
-                    seen.add(key)
-            elif len(matches) > 1:
-                # Ambiguous overlapping Room volumes are not guessed.
-                ignored_points += 1
-            else:
-                ignored_points += 1
+        references = uidoc.Selection.PickObjects(
+            ObjectType.Element, RoomSelectionFilter(),
+            "Select one or more Rooms, then click Finish or press Enter.")
     except OperationCanceledException:
-        # ESC is the normal way to finish adding Rooms.
-        pass
+        return previous_rooms
     except Exception as ex:
-        alert("Could not complete Room picking: {}".format(ex))
-        return []
-
-    if ignored_points:
-        alert("Ignored {} click(s) that were outside a unique Room. "
-              "Only clicks inside Room areas are accepted.".format(ignored_points))
-    if not selected_rooms:
-        alert("No Rooms were selected. Click inside one or more Room areas, then press ESC.")
-    return selected_rooms
+        alert("Selection error: {}".format(ex))
+        return previous_rooms
+    return unique_rooms([reference.ElementId for reference in references])
 
 
-def ask_options():
+def ask_options(room_count, values_before):
+    """Returns (action, values): action is "pick", "run" or None."""
     form = Form()
     form.Text = APP_TITLE
     form.StartPosition = FormStartPosition.CenterScreen
     form.FormBorderStyle = FormBorderStyle.FixedDialog
     form.MaximizeBox = False
     form.MinimizeBox = False
-    form.ClientSize = Size(470, 370)
+    form.ClientSize = Size(470, 437)
 
     box = GroupBox()
     box.Text = "Room distance settings (mm)"
     box.Location = Point(12, 10)
-    box.Size = Size(446, 112)
+    box.Size = Size(446, 139)
     form.Controls.Add(box)
 
     fields = {}
     for i, (key, caption, default) in enumerate((
-            ("tol", "Tolerance from a whole millimetre", "0.01"),
+            ("step", "Dimensions must be in steps of", "10"),
+            ("tol", "Allowed deviation", "0.01"),
             ("max_gap", "Ignore wall gaps larger than", "10000"),
             ("overlap", "Minimum overlap of opposing walls", "100"))):
         label = Label()
@@ -260,7 +176,7 @@ def ask_options():
         label.AutoSize = True
         label.Location = Point(14, 25 + i * 27)
         field = TextBox()
-        field.Text = default
+        field.Text = values_before.get(key, default)
         field.Location = Point(320, 22 + i * 27)
         field.Size = Size(105, 22)
         box.Controls.Add(label)
@@ -270,50 +186,55 @@ def ask_options():
     c_grids = CheckBox()
     c_grids.Text = "Check spacing between adjacent curtain-wall grid lines only"
     c_grids.AutoSize = True
-    c_grids.Checked = True
-    c_grids.Location = Point(18, 136)
+    c_grids.Checked = values_before.get("grids", True)
+    c_grids.Location = Point(18, 163)
     form.Controls.Add(c_grids)
 
-    c_dimensions = CheckBox()
-    c_dimensions.Text = "Create Revit dimensions for non-whole wall gaps"
-    c_dimensions.AutoSize = True
-    c_dimensions.Checked = False
-    c_dimensions.Location = Point(18, 164)
-    form.Controls.Add(c_dimensions)
-
     c_select = CheckBox()
-    c_select.Text = "Select elements with non-whole results after the check"
+    c_select.Text = "Select elements with wrong results after the check"
     c_select.AutoSize = True
-    c_select.Checked = False
-    c_select.Location = Point(18, 192)
+    c_select.Checked = values_before.get("select", False)
+    c_select.Location = Point(18, 191)
     form.Controls.Add(c_select)
 
     c_highlight = CheckBox()
     c_highlight.Text = "Temporarily highlight failing elements in the active view"
     c_highlight.AutoSize = True
-    c_highlight.Checked = False
-    c_highlight.Location = Point(18, 220)
+    c_highlight.Checked = values_before.get("highlight", False)
+    c_highlight.Location = Point(18, 219)
     form.Controls.Add(c_highlight)
 
     hint = Label()
-    hint.Text = ("Selection: click inside Room areas; press ESC to finish.\n"
-                 "Windows on selected Room boundary walls: width, height, sill,\n"
-                 "wall-end clearances and gaps between adjacent windows.\n"
+    hint.Text = ("Doors and windows: width, height, sill and head height,\n"
+                 "distances to Room corners and to each other.\n"
                  "Curtain walls: grid-to-grid only; panel and edge spacings excluded.")
     hint.AutoSize = True
     hint.ForeColor = Color.DimGray
-    hint.Location = Point(20, 250)
+    hint.Location = Point(20, 259)
     form.Controls.Add(hint)
+
+    pick = Button()
+    pick.Text = "Select Rooms in Revit..."
+    pick.DialogResult = DialogResult.Retry
+    pick.Location = Point(18, 339)
+    pick.Size = Size(200, 34)
+    form.Controls.Add(pick)
+    selected = Label()
+    selected.Text = "Selected rooms: {}".format(room_count)
+    selected.AutoSize = True
+    selected.Location = Point(232, 347)
+    form.Controls.Add(selected)
 
     ok = Button()
     ok.Text = "Run"
+    ok.Enabled = room_count > 0
     ok.DialogResult = DialogResult.OK
-    ok.Location = Point(276, 330)
+    ok.Location = Point(276, 395)
     ok.Size = Size(82, 28)
     cancel = Button()
     cancel.Text = "Cancel"
     cancel.DialogResult = DialogResult.Cancel
-    cancel.Location = Point(368, 330)
+    cancel.Location = Point(368, 395)
     cancel.Size = Size(82, 28)
     form.Controls.Add(ok)
     form.Controls.Add(cancel)
@@ -321,12 +242,21 @@ def ask_options():
     form.CancelButton = cancel
 
     qol_ui.style_form(form)
-    if form.ShowDialog() != DialogResult.OK:
-        return None
+    result = form.ShowDialog()
+    state = dict((key, field.Text) for key, field in fields.items())
+    state.update(grids=c_grids.Checked, select=c_select.Checked,
+                 highlight=c_highlight.Checked)
+    if result == DialogResult.Retry:
+        return "pick", state
+    if result == DialogResult.OK:
+        return "run", state
+    return None, state
 
+
+def parse_options(state):
     try:
-        values = dict((key, float(field.Text.replace(",", ".")))
-                      for key, field in fields.items())
+        values = dict((key, float(state[key].replace(",", ".")))
+                      for key in ("step", "tol", "max_gap", "overlap"))
     except ValueError:
         alert("Settings must be valid numbers.")
         return None
@@ -335,14 +265,18 @@ def ask_options():
         alert("Maximum gap must be greater than zero and minimum overlap cannot be negative.")
         return None
 
+    if values["step"] <= 0:
+        alert("The step must be greater than zero.")
+        return None
+
     return {
+        "step": values["step"],
         "tol": max(abs(values["tol"]), MIN_TOL_MM),
         "max_gap": values["max_gap"],
         "overlap": values["overlap"],
-        "grids": c_grids.Checked,
-        "dimensions": c_dimensions.Checked,
-        "select": c_select.Checked,
-        "highlight": c_highlight.Checked,
+        "grids": state["grids"],
+        "select": state["select"],
+        "highlight": state["highlight"],
     }
 
 
@@ -627,19 +561,20 @@ def _get_built_in_parameters(*names):
             if hasattr(BuiltInParameter, name)]
 
 
-WINDOW_WIDTH = (
-    _get_built_in_parameters("WINDOW_WIDTH", "FAMILY_WIDTH_PARAM"),
+OPENING_WIDTH = (
+    _get_built_in_parameters("DOOR_WIDTH", "WINDOW_WIDTH", "FAMILY_WIDTH_PARAM"),
     ("Width",))
-WINDOW_HEIGHT = (
-    _get_built_in_parameters("WINDOW_HEIGHT", "FAMILY_HEIGHT_PARAM"),
+OPENING_HEIGHT = (
+    _get_built_in_parameters("DOOR_HEIGHT", "WINDOW_HEIGHT", "FAMILY_HEIGHT_PARAM"),
     ("Height",))
-WINDOW_SILL = (
-    _get_built_in_parameters("INSTANCE_SILL_HEIGHT_PARAM"),
-    ("Sill Height", "Sill"))
+OPENING_SILL = (
+    _get_built_in_parameters("INSTANCE_SILL_HEIGHT_PARAM"), ("Sill Height",))
+OPENING_HEAD = (
+    _get_built_in_parameters("INSTANCE_HEAD_HEIGHT_PARAM"), ("Head Height",))
 
 
-def read_window_length(instance, parameter_spec):
-    """Read a length parameter from a window instance or its type, in feet."""
+def read_length(instance, parameter_spec):
+    """Read a length parameter from an instance or its type, in feet."""
     built_ins, parameter_names = parameter_spec
     owners = [instance]
     try:
@@ -647,21 +582,12 @@ def read_window_length(instance, parameter_spec):
             owners.append(instance.Symbol)
     except Exception:
         pass
-
     for owner in owners:
-        for built_in in built_ins:
+        candidates = [(owner.get_Parameter, item) for item in built_ins]
+        candidates += [(owner.LookupParameter, item) for item in parameter_names]
+        for getter, key in candidates:
             try:
-                parameter = owner.get_Parameter(built_in)
-                if parameter is not None and parameter.HasValue and \
-                        parameter.StorageType == StorageType.Double:
-                    return parameter.AsDouble()
-            except Exception:
-                continue
-
-    for owner in owners:
-        for parameter_name in parameter_names:
-            try:
-                parameter = owner.LookupParameter(parameter_name)
+                parameter = getter(key)
                 if parameter is not None and parameter.HasValue and \
                         parameter.StorageType == StorageType.Double:
                     return parameter.AsDouble()
@@ -670,108 +596,205 @@ def read_window_length(instance, parameter_spec):
     return None
 
 
-def window_name(instance):
+def opening_name(instance):
+    if isinstance(instance, CurtainOpening):
+        return instance.wall.Name
     try:
         return "{}: {}".format(instance.Symbol.FamilyName, instance.Name)
     except Exception:
-        try:
-            return instance.Name
-        except Exception:
-            return "Window"
+        return "Opening"
 
 
-def check_room_windows(room, boundary_walls, tol_mm):
-    """Check hosted windows on selected Room boundary walls.
+def opening_kind(instance):
+    if isinstance(instance, CurtainOpening):
+        return "Curtain wall"
+    try:
+        if idv(instance.Category.Id) == int(BuiltInCategory.OST_Doors):
+            return "Door"
+    except Exception:
+        pass
+    return "Window"
 
-    Per-window values: width, height, sill height, and clearance from the
-    location-line ends of its host wall. Also check clear gaps between
-    consecutive windows hosted by the same straight wall.
-    """
-    boundary_wall_ids = set(idv(wall.Id) for wall in boundary_walls)
-    findings_by_id = {}
-    host_windows = {}
-    checked = 0
 
-    if not boundary_wall_ids:
-        return [], [], 0
-
-    windows = (FilteredElementCollector(doc)
-               .OfCategory(BuiltInCategory.OST_Windows)
-               .WhereElementIsNotElementType())
-
-    def add_value(instance, label, feet):
-        if feet is None:
-            return
-        value_mm = feet * FT_TO_MM
-        if not is_whole(value_mm, tol_mm):
-            key = idv(instance.Id)
-            record = findings_by_id.get(key)
-            if record is None:
-                record = {"instance": instance, "wall": instance.Host, "values": []}
-                findings_by_id[key] = record
-            record["values"].append((label, value_mm))
-
-    for instance in windows:
-        try:
-            if not isinstance(instance, FamilyInstance):
-                continue
-            host = instance.Host
-            if host is None or idv(host.Id) not in boundary_wall_ids:
-                continue
-            checked += 1
-
-            width = read_window_length(instance, WINDOW_WIDTH)
-            height = read_window_length(instance, WINDOW_HEIGHT)
-            sill = read_window_length(instance, WINDOW_SILL)
-
-            add_value(instance, "Width", width)
-            add_value(instance, "Height", height)
-            if sill is not None:
-                add_value(instance, "Sill height", sill)
-
-            if width is None or not isinstance(instance.Location, LocationPoint):
-                continue
+def openings_by_wall():
+    """{wall id: [door / window instances]} for the whole model."""
+    result = {}
+    for category in (BuiltInCategory.OST_Doors, BuiltInCategory.OST_Windows):
+        for instance in (FilteredElementCollector(doc).OfCategory(category)
+                         .WhereElementIsNotElementType()):
             try:
-                host_curve = host.Location.Curve
-                if not isinstance(host_curve, Line):
-                    continue
-                direction = host_curve.Direction
-                p0 = host_curve.GetEndPoint(0)
-                p1 = host_curve.GetEndPoint(1)
-                start_t, end_t = sorted((
-                    direction.X * p0.X + direction.Y * p0.Y,
-                    direction.X * p1.X + direction.Y * p1.Y))
-                point = instance.Location.Point
-                centre_t = direction.X * point.X + direction.Y * point.Y
-                start_clearance = centre_t - width / 2.0 - start_t
-                end_clearance = end_t - (centre_t + width / 2.0)
-                # Ignore negative values caused by family insertion/reference
-                # conventions or windows intentionally extending past the wall.
-                if start_clearance >= -0.5 * MM:
-                    add_value(instance, "Clearance to wall start", max(0.0, start_clearance))
-                if end_clearance >= -0.5 * MM:
-                    add_value(instance, "Clearance to wall end", max(0.0, end_clearance))
-                host_windows.setdefault(idv(host.Id), []).append(
-                    (centre_t, width, instance, host))
+                if isinstance(instance, FamilyInstance) and isinstance(instance.Host, Wall) \
+                        and isinstance(instance.Location, LocationPoint):
+                    result.setdefault(idv(instance.Host.Id), []).append(instance)
             except Exception:
                 continue
+    return result
+
+
+class CurtainOpening(object):
+    """A curtain wall set into a basic wall, checked like a window."""
+
+    def __init__(self, curtain, host):
+        self.wall, self.Host, self.Id = curtain, host, curtain.Id
+        curve = curtain.Location.Curve
+        self.start, self.end = curve.GetEndPoint(0), curve.GetEndPoint(1)
+
+    def lengths(self):
+        """{label: feet} like a window's parameters."""
+        values = {"Width": ((self.end.X - self.start.X) ** 2 +
+                            (self.end.Y - self.start.Y) ** 2) ** 0.5}
+        try:
+            offset = self.wall.get_Parameter(BuiltInParameter.WALL_BASE_OFFSET).AsDouble()
+            height = self.wall.get_Parameter(BuiltInParameter.WALL_USER_HEIGHT_PARAM).AsDouble()
+            values.update({"Height": height, "Sill height": offset,
+                           "Head height": offset + height})
+        except Exception:
+            pass
+        return values
+
+
+def embedded_curtain_walls():
+    """Curtain walls lying inside the thickness and length of a basic wall."""
+    basic, curtain = [], []
+    for wall in (FilteredElementCollector(doc).OfClass(Wall)
+                 .WhereElementIsNotElementType()):
+        try:
+            if not isinstance(wall.Location.Curve, Line):
+                continue
+            if wall.WallType.Kind == WallKind.Curtain:
+                curtain.append(wall)
+            elif wall.WallType.Kind == WallKind.Basic:
+                basic.append(wall)
         except Exception:
             continue
 
-    window_gaps = []
-    for items in host_windows.values():
-        items.sort(key=lambda item: item[0])
-        for (ta, wa, window_a, host), (tb, wb, window_b, _) in zip(items, items[1:]):
-            gap_ft = (tb - wb / 2.0) - (ta + wa / 2.0)
-            gap_mm = gap_ft * FT_TO_MM
-            if gap_mm > tol_mm and not is_whole(gap_mm, tol_mm):
-                window_gaps.append((room, gap_mm, window_a, window_b, host))
+    result = {}
+    for item in curtain:
+        line = item.Location.Curve
+        p0, p1 = line.GetEndPoint(0), line.GetEndPoint(1)
+        for host in basic:
+            host_line = host.Location.Curve
+            a, d = host_line.GetEndPoint(0), host_line.Direction
+            if abs(line.Direction.X * d.Y - line.Direction.Y * d.X) > 1e-4:
+                continue
+            if abs(p0.Z - a.Z) > 30.0:                  # another storey
+                continue
+            across = abs((p0.Y - a.Y) * d.X - (p0.X - a.X) * d.Y)
+            if across > host.Width / 2.0 + 50 * MM:
+                continue
+            host_length = host_line.Length
+            ends = [(p.X - a.X) * d.X + (p.Y - a.Y) * d.Y for p in (p0, p1)]
+            if min(ends) >= -50 * MM and max(ends) <= host_length + 50 * MM:
+                result[idv(item.Id)] = CurtainOpening(item, host)
+                break
+    return result
 
-    findings = [(room, record["instance"], record["wall"], record["values"])
-                for record in findings_by_id.values()]
-    findings.sort(key=lambda item: window_name(item[1]).lower())
-    window_gaps.sort(key=lambda item: item[1])
-    return findings, window_gaps, checked
+
+def room_runs(room, curtains):
+    """Straight sides of a Room, collinear boundary segments joined."""
+    options = SpatialElementBoundaryOptions()
+    options.SpatialElementBoundaryLocation = SpatialElementBoundaryLocation.Finish
+    runs = []
+    for loop in (room.GetBoundarySegments(options) or []):
+        segments = []
+        for segment in loop:
+            curve = segment.GetCurve()
+            element = doc.GetElement(segment.ElementId)
+            if isinstance(curve, Line):
+                p0, p1 = curve.GetEndPoint(0), curve.GetEndPoint(1)
+                segments.append(((p0.X, p0.Y), (p1.X, p1.Y), element))
+            else:
+                segments.append(None)
+        segments = qol_roomcheck.flatten_recesses(
+            segments, lambda e: e is not None and isinstance(e, Wall) and idv(e.Id) in curtains,
+            600 * MM)
+        runs.extend(qol_roomcheck.merge_runs(segments))
+    return runs
+
+
+def curtain_span(item, start, direction, room_box):
+    """(left, right) of a curtain wall along a Room side, or None."""
+    (x0, y0), (ux, uy) = start, direction
+    line = item.wall.Location.Curve.Direction
+    if abs(line.X * uy - line.Y * ux) > 1e-4:
+        return None
+    across = abs((item.start.Y - y0) * ux - (item.start.X - x0) * uy)
+    if across > item.Host.Width + 100 * MM:
+        return None
+    if room_box is not None:
+        box = item.wall.get_BoundingBox(None)
+        if box is not None and (box.Max.Z <= room_box.Min.Z or box.Min.Z >= room_box.Max.Z):
+            return None
+    ends = [(p.X - x0) * ux + (p.Y - y0) * uy for p in (item.start, item.end)]
+    return min(ends), max(ends)
+
+
+def check_room_openings(room, wall_openings, curtains, tol_mm):
+    """Return (sizes, distances, checked count) for one Room."""
+    sizes, distances, checked = {}, [], {}
+    room_box = room.get_BoundingBox(None)
+    for run in room_runs(room, curtains):
+        (x0, y0), (x1, y1) = run["start"], run["end"]
+        length = ((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5
+        if length <= 1e-6:
+            continue
+        ux, uy = (x1 - x0) / length, (y1 - y0) / length
+        spans, by_key = [], {}
+        walls = dict((idv(w.Id), w) for w in run["parts"] if isinstance(w, Wall))
+        for wall_id, wall in walls.items():
+            for instance in wall_openings.get(wall_id, []):
+                point = instance.Location.Point
+                along = (point.X - x0) * ux + (point.Y - y0) * uy
+                across = abs((point.Y - y0) * ux - (point.X - x0) * uy)
+                if across > wall.Width + 100 * MM:
+                    continue
+                width = read_length(instance, OPENING_WIDTH)
+                if width is None:
+                    # only report it if it sits on this side of the Room
+                    if 0 <= along <= length:
+                        checked[idv(instance.Id)] = instance
+                    continue
+                if along + width / 2.0 <= 0 or along - width / 2.0 >= length:
+                    continue
+                checked[idv(instance.Id)] = instance
+                key = idv(instance.Id)
+                by_key[key] = instance
+                spans.append((along - width / 2.0, along + width / 2.0, key))
+
+        for key, item in curtains.items():
+            span = curtain_span(item, (x0, y0), (ux, uy), room_box)
+            if span is None or span[1] <= 0 or span[0] >= length:
+                continue
+            checked[key] = item
+            by_key[key] = item
+            spans.append((span[0], span[1], key))
+
+        for start, start_key, end, end_key in qol_roomcheck.clear_distances(length, spans):
+            value_mm = (end - start) * FT_TO_MM
+            if value_mm <= tol_mm or is_whole(value_mm, tol_mm):
+                continue
+            distances.append({
+                "mm": value_mm, "from": by_key.get(start_key), "to": by_key.get(end_key),
+                "start": (x0 + ux * start, y0 + uy * start), "direction": (ux, uy),
+                "corner": run["before"] if start_key is None else (
+                    run["after"] if end_key is None else None)})
+
+    for key, instance in checked.items():
+        values = []
+        for label, spec in (("Width", OPENING_WIDTH), ("Height", OPENING_HEIGHT),
+                            ("Sill height", OPENING_SILL), ("Head height", OPENING_HEAD)):
+            if isinstance(instance, CurtainOpening):
+                feet = instance.lengths().get(label)
+            else:
+                feet = read_length(instance, spec)
+            if feet is not None and not is_whole(feet * FT_TO_MM, tol_mm):
+                values.append((label, feet * FT_TO_MM))
+        if values:
+            sizes[key] = (instance, values)
+    distances.sort(key=lambda item: item["mm"])
+    ordered = sorted(sizes.values(), key=lambda item: opening_name(item[0]).lower())
+    return ordered, distances, len(checked)
+
 
 def stable_reference_pair(ref_a, ref_b):
     try:
@@ -914,6 +937,280 @@ def create_gap_dimensions(findings):
     return created, skipped, detail
 
 
+def family_reference(instance, reference_type):
+    try:
+        references = list(instance.GetReferences(reference_type))
+        return references[0] if references else None
+    except Exception:
+        return None
+
+
+def corner_reference(element, point, direction):
+    """Face of the wall that closes a Room side at `point` (x, y)."""
+    if not isinstance(element, Wall):
+        return None
+    geometry = wall_geometry(element)
+    if geometry is None:
+        return None
+    for face, reference in zip(geometry["faces"], geometry["references"]):
+        nx, ny, ox, oy = face[:4]
+        if abs(nx * direction[0] + ny * direction[1]) < 0.9999:
+            continue
+        if abs(nx * (point[0] - ox) + ny * (point[1] - oy)) < 2 * MM:
+            return reference
+    return None
+
+
+def jamb_reference(host, position, direction):
+    """Face of the host wall's opening, square to the side, at `position`."""
+    options = Options()
+    options.ComputeReferences = True
+    for solid in host.get_Geometry(options):
+        for face in (getattr(solid, "Faces", None) or []):
+            if not isinstance(face, PlanarFace):
+                continue
+            normal, origin = face.FaceNormal, face.Origin
+            if abs(normal.X * direction[0] + normal.Y * direction[1]) < 0.9999:
+                continue
+            if abs((position[0] - origin.X) * direction[0] +
+                   (position[1] - origin.Y) * direction[1]) < 2 * MM:
+                return face.Reference
+    return None
+
+
+def edge_reference(instance, position, direction):
+    """The Left or Right reference of an opening nearest a position along a side."""
+    if isinstance(instance, CurtainOpening):
+        return jamb_reference(instance.Host, position, direction)
+    point = instance.Location.Point
+    towards = ((position[0] - point.X) * direction[0] +
+               (position[1] - point.Y) * direction[1])
+    hand = instance.HandOrientation
+    right = hand.X * direction[0] + hand.Y * direction[1]
+    sides = [FamilyInstanceReferenceType.Right, FamilyInstanceReferenceType.Left]
+    if towards * right <= 0:
+        sides.reverse()          # flipped families: the other one is tried too
+    return [family_reference(instance, side) for side in sides]
+
+
+def add_dimension(view, line, first, second, expected_mm, existing):
+    """Place one dimension and keep it only if it shows the checked value.
+    first / second may be lists of candidate references.
+    Returns None on success, otherwise the reason."""
+    firsts = [r for r in (first if isinstance(first, list) else [first]) if r is not None]
+    seconds = [r for r in (second if isinstance(second, list) else [second]) if r is not None]
+    reason = "no usable reference (family plane or corner face)"
+    for one in firsts:
+        for two in seconds:
+            key = stable_reference_pair(one, two)
+            if key is not None and key in existing:
+                return "dimension already exists"
+            references = ReferenceArray()
+            references.Append(one)
+            references.Append(two)
+            try:
+                dimension = doc.Create.NewDimension(view, line, references)
+            except Exception:
+                reason = "Revit rejected the references"
+                continue
+            if dimension is None:
+                reason = "Revit did not create it"
+                continue
+            doc.Regenerate()
+            value = dimension.Value
+            if value is not None and abs(value * FT_TO_MM - expected_mm) <= 0.05:
+                if key is not None:
+                    existing.add(key)
+                return None
+            doc.Delete(dimension.Id)
+            reason = "family planes do not match the checked value"
+    return reason
+
+
+def plan_distance_job(view, room, item):
+    ux, uy = item["direction"]
+    sx, sy = item["start"]
+    length = item["mm"] * MM
+    z = view.GenLevel.ProjectElevation
+    # offset the dimension into the Room
+    nx, ny = -uy, ux
+    probe = XYZ(sx + ux * length / 2 + nx * 0.3, sy + uy * length / 2 + ny * 0.3, z + 3.0)
+    if not room.IsPointInRoom(probe):
+        nx, ny = -nx, -ny
+    offset = 400 * MM
+    end = (sx + ux * length, sy + uy * length)
+    line = Line.CreateBound(XYZ(sx + nx * offset, sy + ny * offset, z),
+                            XYZ(end[0] + nx * offset, end[1] + ny * offset, z))
+    refs = []
+    for instance, position in ((item["from"], item["start"]), (item["to"], end)):
+        if instance is None:
+            refs.append(corner_reference(item["corner"], position, item["direction"]))
+        else:
+            refs.append(edge_reference(instance, position, item["direction"]))
+    return line, refs[0], refs[1], item["mm"]
+
+
+def curtain_width_job(view, item, value_mm):
+    line = item.wall.Location.Curve
+    u = line.Direction
+    z = view.GenLevel.ProjectElevation
+    shift = item.Host.Width / 2.0 + 250 * MM
+    a = XYZ(item.start.X - u.Y * shift, item.start.Y + u.X * shift, z)
+    b = XYZ(item.end.X - u.Y * shift, item.end.Y + u.X * shift, z)
+    refs = [jamb_reference(item.Host, (p.X, p.Y), (u.X, u.Y)) for p in (item.start, item.end)]
+    return Line.CreateBound(a, b), refs[0], refs[1], value_mm
+
+
+def plan_width_job(view, instance, value_mm):
+    hand, facing = instance.HandOrientation, instance.FacingOrientation
+    point = instance.Location.Point
+    z = view.GenLevel.ProjectElevation
+    offset = instance.Host.Width / 2.0 + 250 * MM
+    half = value_mm * MM / 2.0
+    cx, cy = point.X + facing.X * offset, point.Y + facing.Y * offset
+    line = Line.CreateBound(XYZ(cx - hand.X * half, cy - hand.Y * half, z),
+                            XYZ(cx + hand.X * half, cy + hand.Y * half, z))
+    return (line, family_reference(instance, FamilyInstanceReferenceType.Left),
+            family_reference(instance, FamilyInstanceReferenceType.Right), value_mm)
+
+
+def vertical_job(view, instance, label, value_mm):
+    """Sill / head from the level, or height from sill to head."""
+    level = doc.GetElement(instance.LevelId)
+    point = instance.Location.Point
+    right = view.RightDirection
+    width = read_length(instance, OPENING_WIDTH) or 3.0
+    shift = {"Sill height": 150, "Head height": 350, "Height": 550}[label] * MM + width / 2.0
+    x, y = point.X + right.X * shift, point.Y + right.Y * shift
+    bottom = family_reference(instance, FamilyInstanceReferenceType.Bottom)
+    top = family_reference(instance, FamilyInstanceReferenceType.Top)
+    base = level.ProjectElevation
+    sill = read_length(instance, OPENING_SILL) or 0.0
+    if label == "Height":
+        first, second, z0 = bottom, top, base + sill
+    else:
+        first = level.GetPlaneReference()
+        second, z0 = (bottom if label == "Sill height" else top), base
+    z1 = z0 + value_mm * MM
+    if abs(z1 - z0) < 1 * MM:
+        z1 = z0 + 1.0
+    return (Line.CreateBound(XYZ(x, y, z0), XYZ(x, y, z1)), first, second, value_mm)
+
+
+def create_opening_dimensions(room_results):
+    """Dimension wrong distances / sizes in the active view.
+    Returns (created, {reason: count})."""
+    view = doc.ActiveView
+    is_plan = isinstance(view, ViewPlan) and view.GenLevel is not None
+    is_elevation = isinstance(view, ViewSection)
+    created, reasons, jobs = 0, {}, []
+
+    def skip(reason):
+        reasons[reason] = reasons.get(reason, 0) + 1
+
+    visible = set(idv(e.Id) for e in FilteredElementCollector(doc, view.Id)
+                  .WhereElementIsNotElementType())
+    seen = set()
+    for result in room_results:
+        room = result["room"]
+        for item in result["opening_distances"]:
+            ends = [e for e in (item["from"], item["to"]) if e is not None]
+            if not is_plan:
+                skip("distance: open a plan view")
+            elif any(idv(e.Id) not in visible for e in ends):
+                skip("opening is not visible in this view")
+            else:
+                jobs.append((plan_distance_job, (view, room, item)))
+        for instance, values in result["opening_sizes"]:
+            for label, value_mm in values:
+                if (idv(instance.Id), label) in seen:
+                    continue
+                seen.add((idv(instance.Id), label))
+                if label == "Width":
+                    if not is_plan:
+                        skip("width: open a plan view")
+                    elif idv(instance.Id) not in visible:
+                        skip("opening is not visible in this view")
+                    else:
+                        build = curtain_width_job if isinstance(
+                            instance, CurtainOpening) else plan_width_job
+                        jobs.append((build, (view, instance, value_mm)))
+                elif isinstance(instance, CurtainOpening):
+                    skip("curtain wall heights are reported only")
+                elif not is_elevation or abs(view.ViewDirection.DotProduct(
+                        instance.FacingOrientation)) < 0.999:
+                    skip("sill/head/height: open a section or elevation facing the wall")
+                elif idv(instance.Id) not in visible:
+                    skip("opening is not visible in this view")
+                else:
+                    jobs.append((vertical_job, (view, instance, label, value_mm)))
+
+    existing = set()
+    for dimension in (FilteredElementCollector(doc, view.Id).OfClass(Dimension)
+                      .WhereElementIsNotElementType()):
+        try:
+            references = dimension.References
+            if references.Size == 2:
+                existing.add(stable_reference_pair(references.get_Item(0), references.get_Item(1)))
+        except Exception:
+            continue
+
+    if jobs:
+        transaction = Transaction(doc, "Dimension wrong door / window values")
+        transaction.Start()
+        try:
+            for build, arguments in jobs:
+                try:
+                    line, first, second, expected = build(*arguments)
+                    reason = add_dimension(view, line, first, second, expected, existing)
+                except Exception:
+                    reason = "Revit rejected the references"
+                if reason is None:
+                    created += 1
+                else:
+                    skip(reason)
+            transaction.Commit()
+        except Exception:
+            transaction.RollBack()
+            raise
+    return created, reasons
+
+
+def ask_place_dimensions(count):
+    """Results window with the dimension button."""
+    form = Form()
+    form.Text = APP_TITLE
+    form.StartPosition = FormStartPosition.CenterScreen
+    form.FormBorderStyle = FormBorderStyle.FixedDialog
+    form.MaximizeBox = False
+    form.MinimizeBox = False
+    form.TopMost = True
+    form.ClientSize = Size(420, 140)
+    label = Label()
+    label.Text = ("{} wrong value(s) found. The full list is in the report window.\n\n"
+                  "Dimensions are placed in the active view.").format(count)
+    label.Location = Point(16, 16)
+    label.Size = Size(390, 70)
+    form.Controls.Add(label)
+    place = Button()
+    place.Text = "Place dimensions"
+    place.DialogResult = DialogResult.OK
+    place.Location = Point(150, 96)
+    place.Size = Size(160, 30)
+    close = Button()
+    close.Text = "Close"
+    close.DialogResult = DialogResult.Cancel
+    close.Location = Point(320, 96)
+    close.Size = Size(84, 30)
+    form.Controls.Add(place)
+    form.Controls.Add(close)
+    form.AcceptButton = place
+    form.CancelButton = close
+    qol_ui.style_form(form)
+    qol_ui.style_button(place, "approve")
+    return form.ShowDialog() == DialogResult.OK
+
+
 def link(element_id, text=None):
     text = text or str(idv(element_id))
     if output is not None:
@@ -944,19 +1241,26 @@ def show_report(lines):
 
 
 def main():
-    opts = ask_options()
-    if opts is None:
-        return
-
-    rooms = select_rooms()
-    if not rooms:
-        alert("No Rooms were selected.")
-        return
+    rooms = unique_rooms(uidoc.Selection.GetElementIds())   # preselection
+    state = {}
+    while True:
+        action, state = ask_options(len(rooms), state)
+        if action == "pick":
+            rooms = pick_rooms(rooms)
+            continue
+        if action != "run" or not rooms:
+            return
+        opts = parse_options(state)
+        if opts is not None:
+            break
+    STEP["mm"] = opts["step"]
 
     all_gap_findings = []
     all_grid_findings = []
     failing_element_ids = []
     room_results = []
+    wall_openings = openings_by_wall()
+    curtains = embedded_curtain_walls()
 
     for room in rooms:
         walls, skipped_non_wall = room_boundary_walls(room)
@@ -967,8 +1271,8 @@ def main():
             grids, checked_grid_walls, skipped_grid_walls = check_room_curtain_grids(
                 room, walls, opts["tol"])
 
-        window_findings, window_gaps, windows_checked = check_room_windows(
-            room, walls, opts["tol"])
+        opening_sizes, opening_distances, openings_checked = check_room_openings(
+            room, wall_openings, curtains, opts["tol"])
 
         all_gap_findings.extend(gaps)
         all_grid_findings.extend(grids)
@@ -977,10 +1281,12 @@ def main():
             failing_element_ids.extend([finding[2].Id, finding[3].Id])
         for finding in grids:
             failing_element_ids.append(finding[1].Id)
-        for _, instance, host, values in window_findings:
-            failing_element_ids.extend([instance.Id, host.Id])
-        for _, _, window_a, window_b, host in window_gaps:
-            failing_element_ids.extend([window_a.Id, window_b.Id, host.Id])
+        for instance, values in opening_sizes:
+            failing_element_ids.extend([instance.Id, instance.Host.Id])
+        for item in opening_distances:
+            for end in (item["from"], item["to"]):
+                if end is not None:
+                    failing_element_ids.extend([end.Id, end.Host.Id])
 
         room_results.append({
             "room": room,
@@ -993,31 +1299,28 @@ def main():
             "grids": grids,
             "grid_walls": checked_grid_walls,
             "skipped_grid_walls": skipped_grid_walls,
-            "window_findings": window_findings,
-            "window_gaps": window_gaps,
-            "windows_checked": windows_checked,
+            "opening_sizes": opening_sizes,
+            "opening_distances": opening_distances,
+            "openings_checked": openings_checked,
         })
 
-    window_value_error_count = sum(
-        len(finding[3])
-        for result in room_results
-        for finding in result["window_findings"])
-    window_gap_error_count = sum(
-        len(result["window_gaps"]) for result in room_results)
-    total_bad = (len(all_gap_findings) + len(all_grid_findings) +
-                 window_value_error_count + window_gap_error_count)
+    opening_error_count = sum(
+        len(result["opening_distances"]) +
+        sum(len(values) for _, values in result["opening_sizes"])
+        for result in room_results)
+    total_bad = len(all_gap_findings) + len(all_grid_findings) + opening_error_count
 
     lines = []
-    lines.append("# {} non-whole distance(s) found".format(total_bad) if total_bad
-                 else "# All checked Room distances are whole millimetres")
+    lines.append("# {} value(s) not in {:g} mm steps".format(total_bad, opts["step"]) if total_bad
+                 else "# All checked Room distances are in {:g} mm steps".format(opts["step"]))
     lines.append("**Rooms selected:** {}  |  **Tolerance:** {} mm  |  **Maximum wall gap:** {} mm".format(
         len(rooms), opts["tol"], opts["max_gap"]))
-    lines.append("**Method:** opposing wall-face gaps within each Room, plus window dimensions/clearances and optional curtain-grid spacing.")
+    lines.append("**Method:** opposing wall-face gaps within each Room, distances along Room sides, door/window sizes, sill and head heights, and optional curtain-grid spacing.")
 
     for result in room_results:
         room = result["room"]
         lines.append("## Room {}".format(room_label(room)))
-        lines.append("**Boundary walls:** {}  |  **Opposing wall pairs measured:** {}  |  **Non-whole gaps:** {}".format(
+        lines.append("**Boundary walls:** {}  |  **Opposing wall pairs measured:** {}  |  **Wrong gaps:** {}".format(
             result["walls"], result["measured"], len(result["gaps"])))
         if result["walls"] == 0:
             lines.append("No host-model wall boundaries found. The Room may be unbounded or bounded by linked walls, model lines, or other non-Wall elements.")
@@ -1033,22 +1336,23 @@ def main():
             lines.append("- Wall gap **{:.3f} mm** | walls {} and {}".format(
                 mm, link(wall_a.Id), link(wall_b.Id)))
 
-        lines.append("### Windows")
-        lines.append("**Windows on Room boundary walls:** {}  |  **Windows with non-whole values:** {}  |  **Non-whole gaps between windows:** {}".format(
-            result["windows_checked"], len(result["window_findings"]),
-            len(result["window_gaps"])))
-        for _, instance, host, values in result["window_findings"][:MAX_LISTED]:
+        lines.append("### Doors and windows")
+        lines.append("**Checked:** {}  |  **With wrong sizes:** {}  |  **Wrong distances:** {}".format(
+            result["openings_checked"], len(result["opening_sizes"]),
+            len(result["opening_distances"])))
+        for instance, values in result["opening_sizes"][:MAX_LISTED]:
             value_text = "; ".join("{} **{:.3f} mm**".format(label, mm)
                                     for label, mm in values)
-            lines.append("- Window {} | {} | host wall {} | {}".format(
-                link(instance.Id), window_name(instance), link(host.Id), value_text))
-        for _, mm, window_a, window_b, host in result["window_gaps"][:MAX_LISTED]:
-            lines.append("- Gap between windows **{:.3f} mm** | windows {} and {} | wall {}".format(
-                mm, link(window_a.Id), link(window_b.Id), link(host.Id)))
+            lines.append("- {} {} | {} | {}".format(
+                opening_kind(instance), link(instance.Id), opening_name(instance), value_text))
+        for item in result["opening_distances"][:MAX_LISTED]:
+            ends = [("corner" if e is None else "{} {}".format(opening_kind(e).lower(), link(e.Id)))
+                    for e in (item["from"], item["to"])]
+            lines.append("- Distance **{:.3f} mm** | {} to {}".format(item["mm"], ends[0], ends[1]))
 
         if opts["grids"]:
             lines.append("### Curtain-wall grids")
-            lines.append("**Curtain walls checked:** {}  |  **Non-whole grid spacings:** {}".format(
+            lines.append("**Curtain walls checked:** {}  |  **Wrong grid spacings:** {}".format(
                 result["grid_walls"], len(result["grids"])))
             if result["skipped_grid_walls"]:
                 lines.append("{} curtain wall(s) skipped while reading grids.".format(
@@ -1057,20 +1361,9 @@ def main():
                 lines.append("- {} **{:.3f} mm** | curtain wall {}".format(
                     label, mm, link(wall.Id)))
 
-        if not result["gaps"] and not result["window_findings"] and \
-                not result["window_gaps"] and not result["grids"]:
-            lines.append("- No non-whole wall gaps, window values, or grid spacings found.")
-
-    if opts["dimensions"]:
-        if all_gap_findings:
-            created, skipped, detail = create_gap_dimensions(all_gap_findings)
-            lines.append("## Revit dimensions")
-            lines.append("**Created:** {}  |  **Skipped:** {}".format(created, skipped))
-            if detail:
-                lines.append("Notes: {}".format(detail))
-        else:
-            lines.append("## Revit dimensions")
-            lines.append("No non-whole Room wall gaps were found, so no dimensions were created.")
+        if not result["gaps"] and not result["opening_sizes"] and \
+                not result["opening_distances"] and not result["grids"]:
+            lines.append("- Nothing wrong found.")
 
     # Deduplicate ids while retaining their original order.
     unique_failing_ids = []
@@ -1095,6 +1388,24 @@ def main():
             lines.append("**Highlight not applied:** {}".format(ex))
 
     show_report(lines)
+
+    dimensionable = len(all_gap_findings) + opening_error_count
+    if dimensionable and ask_place_dimensions(total_bad):
+        created, reasons = 0, {}
+        try:
+            created, reasons = create_opening_dimensions(room_results)
+            if all_gap_findings:
+                wall_created, wall_skipped, detail = create_gap_dimensions(all_gap_findings)
+                created += wall_created
+                if detail:
+                    reasons["wall gaps: " + detail] = wall_skipped
+            summary = "Placed {} dimension(s).".format(created)
+            if reasons:
+                summary += "\n\nSkipped:\n" + "\n".join(
+                    "- {} ({})".format(reason, count) for reason, count in reasons.items())
+        except Exception as ex:
+            summary = "Could not place dimensions: {}".format(ex)
+        alert(summary)
 
     if opts["select"] and unique_failing_ids:
         try:

@@ -39,8 +39,26 @@ jobs:
                   source = path.read_text(encoding="utf-8-sig")
                   compile(source, str(path), "exec")
                   ast.parse(source, filename=str(path))
+
+                  # Every executable pyRevit entry point explicitly selects CPython 3.
+                  if ".pushbutton" in str(path) and path.name in ("script.py", "config.py"):
+                      first_line = source.splitlines()[0].strip() if source.splitlines() else ""
+                      if first_line != "#! python3":
+                          errors.append("{}: first line must be '#! python3'".format(path))
+
+                  # Any script asking for pyRevit output must use the lazy UI proxy.
+                  if "script.get_output()" in source and "qol_ui.style_output(" not in source:
+                      errors.append("{}: get_output() is not wrapped by qol_ui.style_output()".format(path))
               except Exception as exc:
                   errors.append("{}: {}".format(path, exc))
+
+          ui_path = root / "lib" / "qol_ui.py"
+          if ui_path.is_file():
+              ui_source = ui_path.read_text(encoding="utf-8-sig")
+              for required in ("class _LazyStyledOutput", "def _ensure_style(self):",
+                               "def style_output(output):", "def _remove_default_button_outline(form):"):
+                  if required not in ui_source:
+                      errors.append("lib/qol_ui.py: missing release feature {}".format(required))
 
           bundle_files = sorted(root.rglob("bundle.yaml"))
           for path in bundle_files:

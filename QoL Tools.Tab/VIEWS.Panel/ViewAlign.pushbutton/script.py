@@ -530,7 +530,7 @@ def ask_settings(sheet, items):
     def paint(sender, e):
         g = e.Graphics
         g.Clear(qol_ui.color("field"))
-        g.SmoothingMode = SD.Drawing2D.SmoothingMode.AntiAlias
+        qol_ui.set_graphics_quality(g, True)
         settings = current()
         ordered, centres = arrange(settings)
 
@@ -575,7 +575,7 @@ def ask_settings(sheet, items):
                 max(2, int((b["right"] - b["left"]) * scale)),
                 max(2, int((b["top"] - b["bottom"]) * scale)))
 
-        g.DrawRectangle(SD.Pen(qol_ui.color("muted"), 1.0), rect(paper))
+        g.DrawRectangle(SD.Pen(qol_ui.color("muted"), 1.75), rect(paper))
         centred = SD.StringFormat()
         centred.Alignment = SD.StringAlignment.Center
         centred.LineAlignment = SD.StringAlignment.Center
@@ -583,8 +583,11 @@ def ask_settings(sheet, items):
         for number, (item, box, tag) in enumerate(shapes, 1):
             area = rect(box)
             g.FillRectangle(SD.SolidBrush(qol_ui.blend((255, 166, 65), 0.24)), area)
-            g.DrawRectangle(SD.Pen(qol_ui.color("accent"), 1.5), area)
-            g.DrawString(u"{}. {}".format(number, item["view_name"]), qol_ui.font(8.0),
+            g.DrawRectangle(
+                SD.Pen(qol_ui.color("accent"), 2.25),
+                SD.Rectangle(area.X + 1, area.Y + 1,
+                             max(1, area.Width - 2), max(1, area.Height - 2)))
+            g.DrawString(u"{}. {}".format(number, item["view_name"]), qol_ui.font(9.0),
                          SD.SolidBrush(qol_ui.color("text")),
                          SD.RectangleF(area.X, area.Y, area.Width, area.Height), centred)
             if tag is not None:

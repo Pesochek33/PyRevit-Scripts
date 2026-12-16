@@ -274,20 +274,22 @@ if not link_records:
 def make_state_images():
     """0 = unticked, 1 = ticked, 2 = mixed."""
     images = ImageList()
-    images.ImageSize = Size(16, 16)
+    images.ImageSize = Size(20, 20)
     images.ColorDepth = ColorDepth.Depth32Bit
     for state in (0, 1, 2):
-        bmp = Bitmap(16, 16)
+        bmp = Bitmap(20, 20)
         g = Graphics.FromImage(bmp)
+        qol_ui.set_graphics_quality(g, False)
         g.Clear(Color.Transparent)
-        g.FillRectangle(SolidBrush(qol_ui.color("field")), 1, 1, 13, 13)
-        g.DrawRectangle(Pen(qol_ui.color("muted"), 1.0), 1, 1, 13, 13)
+        g.FillRectangle(SolidBrush(qol_ui.color("field")), 2, 2, 16, 16)
+        g.DrawRectangle(Pen(qol_ui.color("muted"), 1.75), 2, 2, 16, 16)
         if state == 1:
-            pen = Pen(qol_ui.color("accent"), 2.0)
-            g.DrawLine(pen, 3, 8, 6, 11)
-            g.DrawLine(pen, 6, 11, 12, 4)
+            pen = Pen(qol_ui.color("accent"), 2.5)
+            g.DrawLine(pen, 4, 10, 8, 14)
+            g.DrawLine(pen, 8, 14, 16, 5)
+            pen.Dispose()
         elif state == 2:
-            g.FillRectangle(SolidBrush(qol_ui.color("accent")), 4, 4, 7, 7)
+            g.FillRectangle(SolidBrush(qol_ui.color("accent")), 5, 5, 10, 10)
         g.Dispose()
         images.Images.Add(bmp)
     return images
@@ -340,6 +342,7 @@ class CheckList(object):
 
     def _draw_subitem(self, sender, event):
         """Draw checklist rows with Graphite surfaces and orange selection."""
+        qol_ui.set_graphics_quality(event.Graphics, False)
         selected = bool(event.Item.Selected)
         if selected:
             row_back = qol_ui.blend((255, 166, 65), 0.24, "field")
@@ -353,10 +356,10 @@ class CheckList(object):
                 state_index = int(event.Item.StateImageIndex)
                 if state_index >= 0 and sender.StateImageList is not None:
                     state_image = sender.StateImageList.Images[state_index]
-                    image_y = event.Bounds.Y + max(0, (event.Bounds.Height - 16) // 2)
+                    image_y = event.Bounds.Y + max(0, (event.Bounds.Height - 20) // 2)
                     event.Graphics.DrawImage(
-                        state_image, event.Bounds.X + 4, image_y, 16, 16)
-                    text_left = event.Bounds.X + 25
+                        state_image, event.Bounds.X + 4, image_y, 20, 20)
+                    text_left = event.Bounds.X + 30
             except Exception:
                 pass
 
@@ -370,10 +373,10 @@ class CheckList(object):
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter
             | TextFormatFlags.EndEllipsis)
         if selected:
-            border_pen = Pen(qol_ui.color("accent"), 1.0)
+            border_pen = Pen(qol_ui.color("accent"), 2.0)
             event.Graphics.DrawRectangle(
-                border_pen, event.Bounds.X, event.Bounds.Y,
-                max(0, event.Bounds.Width - 1), max(0, event.Bounds.Height - 1))
+                border_pen, event.Bounds.X + 1, event.Bounds.Y + 1,
+                max(1, event.Bounds.Width - 3), max(1, event.Bounds.Height - 3))
             border_pen.Dispose()
 
     def set_items(self, entries):

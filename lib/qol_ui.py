@@ -108,6 +108,18 @@ def blend(rgb, amount, base="field"):
         int(rgb[1] * amount + under.G * (1 - amount)),
         int(rgb[2] * amount + under.B * (1 - amount)))
 
+def set_graphics_quality(graphics, smooth_text=True):
+    """Apply high-quality GDI+ rendering settings to custom controls."""
+    try:
+        graphics.SmoothingMode = SDD2.SmoothingMode.AntiAlias
+        graphics.PixelOffsetMode = SDD2.PixelOffsetMode.HighQuality
+        graphics.CompositingQuality = SDD2.CompositingQuality.HighQuality
+        if smooth_text:
+            graphics.TextRenderingHint = SDT.TextRenderingHint.ClearTypeGridFit
+    except Exception:
+        pass
+
+
 
 # ---------------------------------------------------------------------
 # Font
@@ -141,7 +153,7 @@ def font(size=9.0, style=None):
     key = (round(float(size), 2), int(style))
     if key not in _fonts:
         family = _load_family()
-        for candidate in (family, "Huninn", "Segoe UI"):
+        for candidate in ("Segoe UI", family, "Huninn"):
             if candidate is None:
                 continue
             try:
@@ -236,7 +248,7 @@ def style_button(button, role=None):
 
     button.FlatStyle = WF.FlatStyle.Flat
     button.UseVisualStyleBackColor = False
-    button.FlatAppearance.BorderSize = 1
+    button.FlatAppearance.BorderSize = 2
     button.FlatAppearance.BorderColor = color("border")
     try:
         button.NotifyDefault(False)
@@ -252,7 +264,7 @@ def style_button(button, role=None):
     if role == "approve":
         button.BackColor = color("approve")
         button.ForeColor = color("approve_text")
-        button.FlatAppearance.BorderSize = 1
+        button.FlatAppearance.BorderSize = 2
         button.FlatAppearance.BorderColor = color("approve_border")
         button.FlatAppearance.MouseOverBackColor = color("approve_hover")
         button.FlatAppearance.MouseDownBackColor = color("approve_pressed")
@@ -261,7 +273,7 @@ def style_button(button, role=None):
     elif role == "refuse":
         button.BackColor = color("refuse")
         button.ForeColor = color("refuse_text")
-        button.FlatAppearance.BorderSize = 1
+        button.FlatAppearance.BorderSize = 2
         button.FlatAppearance.BorderColor = color("refuse_border")
         button.FlatAppearance.MouseOverBackColor = color("refuse_hover")
         button.FlatAppearance.MouseDownBackColor = color("refuse_pressed")
@@ -278,7 +290,7 @@ def style_button(button, role=None):
     elif role == "tab":
         button.BackColor = color("panel")
         button.ForeColor = color("text")
-        button.FlatAppearance.BorderSize = 1
+        button.FlatAppearance.BorderSize = 2
         button.FlatAppearance.BorderColor = color("border")
         button.FlatAppearance.MouseOverBackColor = color("panel_alt")
         button.FlatAppearance.MouseDownBackColor = color("panel_alt")
@@ -338,6 +350,7 @@ def _draw_listbox_item(sender, event):
 
 
 def _draw_checked_listbox_item(sender, event):
+    set_graphics_quality(event.Graphics, False)
     if event.Index < 0:
         return
     selected = (int(event.State) & int(WF.DrawItemState.Selected)) != 0
@@ -345,7 +358,7 @@ def _draw_checked_listbox_item(sender, event):
         SD.SolidBrush(color("selection") if selected else color("field")),
         event.Bounds)
 
-    box_size = 14
+    box_size = 16
     box_rect = SD.Rectangle(
         event.Bounds.X + 5,
         event.Bounds.Y + max(2, (event.Bounds.Height - box_size) // 2),
@@ -353,10 +366,10 @@ def _draw_checked_listbox_item(sender, event):
     checked = sender.GetItemChecked(event.Index)
     box_fill = color("accent") if checked else color("field")
     event.Graphics.FillRectangle(SD.SolidBrush(box_fill), box_rect)
-    event.Graphics.DrawRectangle(SD.Pen(color("accent") if checked else color("muted"), 1.0),
+    event.Graphics.DrawRectangle(SD.Pen(color("accent") if checked else color("muted"), 1.75),
                                  box_rect)
     if checked:
-        check_pen = SD.Pen(color("bg"), 2.0)
+        check_pen = SD.Pen(color("bg"), 2.5)
         event.Graphics.DrawLine(check_pen, box_rect.X + 3, box_rect.Y + 7,
                                 box_rect.X + 6, box_rect.Y + 10)
         event.Graphics.DrawLine(check_pen, box_rect.X + 6, box_rect.Y + 10,
@@ -396,7 +409,8 @@ _GROUPBOX_BORDER_HOOKS = set()
 
 
 def _draw_groupbox_border(sender, event):
-    pen = SD.Pen(color("border"), 1.0)
+    set_graphics_quality(event.Graphics, False)
+    pen = SD.Pen(color("border"), 2.0)
     try:
         width = int(sender.ClientSize.Width)
         height = int(sender.ClientSize.Height)
@@ -421,7 +435,8 @@ def _draw_groupbox_border(sender, event):
 
 
 def _draw_panel_border(sender, event):
-    pen = SD.Pen(color("border"), 1.0)
+    set_graphics_quality(event.Graphics, False)
+    pen = SD.Pen(color("border"), 2.0)
     try:
         width = int(sender.ClientSize.Width)
         height = int(sender.ClientSize.Height)
@@ -606,7 +621,7 @@ def _style_one(control):
         try:
             control.FlatStyle = WF.FlatStyle.Flat
             control.UseVisualStyleBackColor = False
-            control.FlatAppearance.BorderSize = 1
+            control.FlatAppearance.BorderSize = 2
             control.FlatAppearance.BorderColor = color("muted")
             control.FlatAppearance.CheckedBackColor = color("accent")
             control.FlatAppearance.MouseOverBackColor = blend((255, 166, 65), 0.18, "panel")
@@ -1094,6 +1109,7 @@ class Slider(object):
 
     def _paint(self, sender, e):
         g = e.Graphics
+        set_graphics_quality(g, False)
         g.Clear(color("bg"))
         usable = self.track - 16
         knob = 8 + int(usable * self._fraction())

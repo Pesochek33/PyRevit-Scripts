@@ -618,7 +618,8 @@ def ask_settings(sheet, items):
                 max(2, int((b["right"] - b["left"]) * scale)),
                 max(2, int((b["top"] - b["bottom"]) * scale)))
 
-        g.DrawRectangle(SD.Pen(qol_ui.color("muted"), 1.75), rect(paper))
+        g.DrawRectangle(SD.Pen(qol_ui.color("muted"),
+                                float(qol_ui.dpi_value(preview, 1.75))), rect(paper))
         centred = SD.StringFormat()
         centred.Alignment = SD.StringAlignment.Center
         centred.LineAlignment = SD.StringAlignment.Center
@@ -627,7 +628,8 @@ def ask_settings(sheet, items):
             area = rect(box)
             g.FillRectangle(SD.SolidBrush(qol_ui.blend((255, 166, 65), 0.24)), area)
             g.DrawRectangle(
-                SD.Pen(qol_ui.color("accent"), 2.25),
+                SD.Pen(qol_ui.color("accent"),
+                       float(qol_ui.dpi_value(preview, 2.25))),
                 SD.Rectangle(area.X + 1, area.Y + 1,
                              max(1, area.Width - 2), max(1, area.Height - 2)))
             g.DrawString(u"{}. {}".format(number, item["view_name"]), qol_ui.font(9.0),

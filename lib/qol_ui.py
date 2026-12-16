@@ -120,6 +120,105 @@ def set_graphics_quality(graphics, smooth_text=True):
         pass
 
 
+# ---------------------------------------------------------------------
+# DPI awareness and runtime scaling
+# ---------------------------------------------------------------------
+_BASE_DPI = 96.0
+
+
+def dpi_scale(control=None):
+    """Return the current window/system DPI scale relative to 96 DPI."""
+    dpi = None
+    if control is not None:
+        try:
+            if control.IsHandleCreated:
+                dpi = int(control.DeviceDpi)
+        except Exception:
+            dpi = None
+        if not dpi and ctypes is not None and hasattr(ctypes, "windll"):
+            try:
+                if control.IsHandleCreated:
+                    dpi = int(ctypes.windll.user32.GetDpiForWindow(
+                        ctypes.c_void_p(control.Handle.ToInt64())))
+            except Exception:
+                dpi = None
+    if not dpi and ctypes is not None and hasattr(ctypes, "windll"):
+        try:
+            dpi = int(ctypes.windll.user32.GetDpiForSystem())
+        except Exception:
+            dpi = None
+    if not dpi or dpi <= 0:
+        dpi = int(_BASE_DPI)
+    dpi = max(72, min(384, dpi))
+    return float(dpi) / _BASE_DPI
+
+
+def dpi_value(control, value):
+    """Convert a 96-DPI design measurement to the control's current DPI."""
+    scaled = int(round(float(value) * dpi_scale(control)))
+    if value > 0:
+        return max(1, scaled)
+    if value < 0:
+        return min(-1, scaled)
+    return 0
+
+
+def dpi_description(control=None):
+    """Readable DPI value for diagnostics and the UI Gallery."""
+    scale = dpi_scale(control)
+    return "{} DPI ({}%)".format(
+        int(round(_BASE_DPI * scale)), int(round(scale * 100.0)))
+
+
+_DPI_FORM_HOOKS = {}
+
+
+def _refresh_dpi_styles(form):
+    """Refresh pixel-based styling after WinForms scales the form."""
+    def refresh_control(control):
+        if isinstance(control, WF.Button):
+            style_button(control)
+        elif isinstance(control, (WF.CheckBox, WF.RadioButton)):
+            try:
+                control.FlatAppearance.BorderSize = dpi_value(control, 2)
+            except Exception:
+                pass
+        try:
+            for child in list(control.Controls):
+                refresh_control(child)
+        except Exception:
+            pass
+        try:
+            control.Invalidate()
+        except Exception:
+            pass
+
+    for child in list(form.Controls):
+        refresh_control(child)
+
+
+def _attach_dpi_form_hooks(form):
+    key = id(form)
+    if key in _DPI_FORM_HOOKS:
+        return
+
+    def on_shown(sender, args):
+        _refresh_dpi_styles(sender)
+
+    def on_dpi_changed(sender, args):
+        # WinForms handles AutoScaleMode.Dpi. Refresh only custom pixel metrics.
+        _refresh_dpi_styles(sender)
+
+    form.Shown += on_shown
+    try:
+        form.DpiChanged += on_dpi_changed
+    except Exception:
+        pass
+
+    # Keep Python delegates alive for the lifetime of the form.
+    _DPI_FORM_HOOKS[key] = (on_shown, on_dpi_changed)
+
+
 
 # ---------------------------------------------------------------------
 # Font
@@ -248,7 +347,7 @@ def style_button(button, role=None):
 
     button.FlatStyle = WF.FlatStyle.Flat
     button.UseVisualStyleBackColor = False
-    button.FlatAppearance.BorderSize = 2
+    button.FlatAppearance.BorderSize = dpi_value(button, 2)
     button.FlatAppearance.BorderColor = color("border")
     try:
         button.NotifyDefault(False)
@@ -264,7 +363,7 @@ def style_button(button, role=None):
     if role == "approve":
         button.BackColor = color("approve")
         button.ForeColor = color("approve_text")
-        button.FlatAppearance.BorderSize = 2
+        button.FlatAppearance.BorderSize = dpi_value(button, 2)
         button.FlatAppearance.BorderColor = color("approve_border")
         button.FlatAppearance.MouseOverBackColor = color("approve_hover")
         button.FlatAppearance.MouseDownBackColor = color("approve_pressed")
@@ -273,7 +372,7 @@ def style_button(button, role=None):
     elif role == "refuse":
         button.BackColor = color("refuse")
         button.ForeColor = color("refuse_text")
-        button.FlatAppearance.BorderSize = 2
+        button.FlatAppearance.BorderSize = dpi_value(button, 2)
         button.FlatAppearance.BorderColor = color("refuse_border")
         button.FlatAppearance.MouseOverBackColor = color("refuse_hover")
         button.FlatAppearance.MouseDownBackColor = color("refuse_pressed")
@@ -282,7 +381,7 @@ def style_button(button, role=None):
     elif role == "tab-active":
         button.BackColor = color("panel")
         button.ForeColor = color("text")
-        button.FlatAppearance.BorderSize = 2
+        button.FlatAppearance.BorderSize = dpi_value(button, 2)
         button.FlatAppearance.BorderColor = color("tab_active_border")
         button.FlatAppearance.MouseOverBackColor = color("panel_alt")
         button.FlatAppearance.MouseDownBackColor = color("panel_alt")
@@ -290,7 +389,7 @@ def style_button(button, role=None):
     elif role == "tab":
         button.BackColor = color("panel")
         button.ForeColor = color("text")
-        button.FlatAppearance.BorderSize = 2
+        button.FlatAppearance.BorderSize = dpi_value(button, 2)
         button.FlatAppearance.BorderColor = color("border")
         button.FlatAppearance.MouseOverBackColor = color("panel_alt")
         button.FlatAppearance.MouseDownBackColor = color("panel_alt")
@@ -303,11 +402,11 @@ def style_button(button, role=None):
         button.FlatAppearance.MouseDownBackColor = color("button_pressed")
         radius = 12
 
-    _round_button(button, radius)
+    _round_button(button, dpi_value(button, radius))
     key = id(button)
     if key not in _ROUNDED_BUTTONS:
         def refresh_rounding(sender, args):
-            _round_button(sender, radius)
+            _round_button(sender, dpi_value(sender, radius))
         button.SizeChanged += refresh_rounding
         _ROUNDED_BUTTONS.add(key)
 
@@ -339,13 +438,13 @@ def _draw_listbox_item(sender, event):
     if selected:
         event.Graphics.FillRectangle(
             SD.SolidBrush(color("accent")),
-            SD.Rectangle(event.Bounds.X, event.Bounds.Y, 3, event.Bounds.Height))
+            SD.Rectangle(event.Bounds.X, event.Bounds.Y, dpi_value(sender, 3), event.Bounds.Height))
     flags = (WF.TextFormatFlags.Left | WF.TextFormatFlags.VerticalCenter
              | WF.TextFormatFlags.EndEllipsis)
     WF.TextRenderer.DrawText(
         event.Graphics, str(sender.Items[event.Index]), sender.Font,
-        SD.Rectangle(event.Bounds.X + 8, event.Bounds.Y,
-                     max(1, event.Bounds.Width - 10), event.Bounds.Height),
+        SD.Rectangle(event.Bounds.X + dpi_value(sender, 8), event.Bounds.Y,
+                     max(1, event.Bounds.Width - dpi_value(sender, 10)), event.Bounds.Height),
         color("text"), flags)
 
 
@@ -358,30 +457,35 @@ def _draw_checked_listbox_item(sender, event):
         SD.SolidBrush(color("selection") if selected else color("field")),
         event.Bounds)
 
-    box_size = 16
+    box_size = dpi_value(sender, 16)
     box_rect = SD.Rectangle(
-        event.Bounds.X + 5,
-        event.Bounds.Y + max(2, (event.Bounds.Height - box_size) // 2),
+        event.Bounds.X + dpi_value(sender, 5),
+        event.Bounds.Y + max(dpi_value(sender, 2), (event.Bounds.Height - box_size) // 2),
         box_size, box_size)
     checked = sender.GetItemChecked(event.Index)
     box_fill = color("accent") if checked else color("field")
     event.Graphics.FillRectangle(SD.SolidBrush(box_fill), box_rect)
-    event.Graphics.DrawRectangle(SD.Pen(color("accent") if checked else color("muted"), 1.75),
+    event.Graphics.DrawRectangle(SD.Pen(color("accent") if checked else color("muted"),
+                                         float(dpi_value(sender, 1.75))),
                                  box_rect)
     if checked:
-        check_pen = SD.Pen(color("bg"), 2.5)
-        event.Graphics.DrawLine(check_pen, box_rect.X + 3, box_rect.Y + 7,
-                                box_rect.X + 6, box_rect.Y + 10)
-        event.Graphics.DrawLine(check_pen, box_rect.X + 6, box_rect.Y + 10,
-                                box_rect.X + 12, box_rect.Y + 3)
+        check_pen = SD.Pen(color("bg"), float(dpi_value(sender, 2.5)))
+        event.Graphics.DrawLine(check_pen, box_rect.X + dpi_value(sender, 3),
+                                box_rect.Y + dpi_value(sender, 7),
+                                box_rect.X + dpi_value(sender, 6),
+                                box_rect.Y + dpi_value(sender, 10))
+        event.Graphics.DrawLine(check_pen, box_rect.X + dpi_value(sender, 6),
+                                box_rect.Y + dpi_value(sender, 10),
+                                box_rect.X + dpi_value(sender, 12),
+                                box_rect.Y + dpi_value(sender, 3))
         check_pen.Dispose()
 
     flags = (WF.TextFormatFlags.Left | WF.TextFormatFlags.VerticalCenter
              | WF.TextFormatFlags.EndEllipsis)
     WF.TextRenderer.DrawText(
         event.Graphics, str(sender.Items[event.Index]), sender.Font,
-        SD.Rectangle(event.Bounds.X + 26, event.Bounds.Y,
-                     max(1, event.Bounds.Width - 28), event.Bounds.Height),
+        SD.Rectangle(event.Bounds.X + dpi_value(sender, 26), event.Bounds.Y,
+                     max(1, event.Bounds.Width - dpi_value(sender, 28)), event.Bounds.Height),
         color("text"), flags)
 
 
@@ -396,7 +500,7 @@ def _draw_tree_node(sender, event):
             SD.SolidBrush(color("selection")), bounds)
         event.Graphics.FillRectangle(
             SD.SolidBrush(color("accent")),
-            SD.Rectangle(bounds.X, bounds.Y, 3, bounds.Height))
+            SD.Rectangle(bounds.X, bounds.Y, dpi_value(sender, 3), bounds.Height))
     WF.TextRenderer.DrawText(
         event.Graphics, str(node.Text), sender.Font, bounds,
         color("text"),
@@ -410,7 +514,7 @@ _GROUPBOX_BORDER_HOOKS = set()
 
 def _draw_groupbox_border(sender, event):
     set_graphics_quality(event.Graphics, False)
-    pen = SD.Pen(color("border"), 2.0)
+    pen = SD.Pen(color("border"), float(dpi_value(sender, 2)))
     try:
         width = int(sender.ClientSize.Width)
         height = int(sender.ClientSize.Height)
@@ -418,12 +522,12 @@ def _draw_groupbox_border(sender, event):
             return
         try:
             measured = WF.TextRenderer.MeasureText(str(sender.Text), sender.Font)
-            title_width = int(measured.Width) + 10
+            title_width = int(measured.Width) + dpi_value(sender, 10)
         except Exception:
             title_width = 80
-        title_start = 8
-        title_end = min(width - 8, title_start + title_width)
-        y = 7
+        title_start = dpi_value(sender, 8)
+        title_end = min(width - dpi_value(sender, 8), title_start + title_width)
+        y = dpi_value(sender, 7)
         graphics = event.Graphics
         graphics.DrawLine(pen, 0, y, max(0, title_start - 4), y)
         graphics.DrawLine(pen, title_end, y, width - 1, y)
@@ -436,7 +540,7 @@ def _draw_groupbox_border(sender, event):
 
 def _draw_panel_border(sender, event):
     set_graphics_quality(event.Graphics, False)
-    pen = SD.Pen(color("border"), 2.0)
+    pen = SD.Pen(color("border"), float(dpi_value(sender, 2)))
     try:
         width = int(sender.ClientSize.Width)
         height = int(sender.ClientSize.Height)
@@ -621,7 +725,7 @@ def _style_one(control):
         try:
             control.FlatStyle = WF.FlatStyle.Flat
             control.UseVisualStyleBackColor = False
-            control.FlatAppearance.BorderSize = 2
+            control.FlatAppearance.BorderSize = dpi_value(control, 2)
             control.FlatAppearance.BorderColor = color("muted")
             control.FlatAppearance.CheckedBackColor = color("accent")
             control.FlatAppearance.MouseOverBackColor = blend((255, 166, 65), 0.18, "panel")
@@ -707,17 +811,26 @@ def _remove_default_button_outline(form):
 
 
 def style_form(form):
-    """Call once, after all controls have been added."""
+    """Apply Graphite styling and DPI-aware automatic scaling to a form."""
     form.SuspendLayout()
-    # positions in these tools are fixed pixels: do not rescale them by font
-    form.AutoScaleMode = getattr(WF.AutoScaleMode, "None")
+    try:
+        # All scripted dialogs are laid out in 96-DPI design pixels.
+        # Revit owns process DPI awareness; never change it from an add-in.
+        form.AutoScaleDimensions = SD.SizeF(96.0, 96.0)
+        form.AutoScaleMode = WF.AutoScaleMode.Dpi
+    except Exception:
+        try:
+            form.AutoScaleMode = getattr(WF.AutoScaleMode, "None")
+        except Exception:
+            pass
     form.BackColor = color("bg")
     form.ForeColor = color("text")
     form.Font = font(9.0)
     for child in list(form.Controls):
         style_tree(child)
     _remove_default_button_outline(form)
-    form.ResumeLayout()
+    form.ResumeLayout(True)
+    _attach_dpi_form_hooks(form)
     _dark_title_bar(form)
 
 
@@ -794,7 +907,8 @@ def _dialog(text, title, buttons, icon_symbol=None):
 
         def draw_dialog_badge(sender, event):
             event.Graphics.SmoothingMode = SDD2.SmoothingMode.AntiAlias
-            badge_rect = SD.Rectangle(1, 1, 32, 32)
+            badge_rect = SD.Rectangle(dpi_value(sender, 1), dpi_value(sender, 1),
+                                      dpi_value(sender, 32), dpi_value(sender, 32))
             event.Graphics.FillEllipse(SD.SolidBrush(color("accent")), badge_rect)
             WF.TextRenderer.DrawText(
                 event.Graphics, icon_symbol, font(17.0, SD.FontStyle.Bold),
@@ -1111,15 +1225,21 @@ class Slider(object):
         g = e.Graphics
         set_graphics_quality(g, False)
         g.Clear(color("bg"))
-        usable = self.track - 16
-        knob = 8 + int(usable * self._fraction())
+        inset = dpi_value(sender, 8)
+        usable = max(1, int(sender.ClientSize.Width) - inset * 2)
+        knob = inset + int(usable * self._fraction())
+        track_y = dpi_value(sender, 10)
+        track_h = dpi_value(sender, 4)
         fill = color("accent" if self.enabled else "border")
-        g.FillRectangle(SD.SolidBrush(color("border")), 8, 10, usable, 4)
-        g.FillRectangle(SD.SolidBrush(fill), 8, 10, knob - 8, 4)
-        g.FillEllipse(SD.SolidBrush(fill), knob - 7, 5, 14, 14)
+        g.FillRectangle(SD.SolidBrush(color("border")), inset, track_y, usable, track_h)
+        g.FillRectangle(SD.SolidBrush(fill), inset, track_y, max(0, knob - inset), track_h)
+        knob_size = dpi_value(sender, 14)
+        g.FillEllipse(SD.SolidBrush(fill), knob - knob_size // 2,
+                      dpi_value(sender, 5), knob_size, knob_size)
 
     def _mouse(self, sender, e):
         if e.Button != WF.MouseButtons.Left or not self.enabled:
             return
-        fraction = (e.X - 8) / float(max(1, self.track - 16))
+        inset = dpi_value(sender, 8)
+        fraction = (e.X - inset) / float(max(1, sender.ClientSize.Width - inset * 2))
         self.set(self.minimum + fraction * (self.maximum - self.minimum))

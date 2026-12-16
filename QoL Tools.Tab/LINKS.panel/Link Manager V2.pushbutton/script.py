@@ -312,25 +312,16 @@ if not link_records:
 # ---------------------------------------------------------------------
 # Check lists: tick by clicking the box or the name, Ctrl/Shift select rows
 # ---------------------------------------------------------------------
-def make_state_images():
-    """0 = unticked, 1 = ticked, 2 = mixed."""
+def make_state_images(size=20):
+    """Transparent state slots; the owner-draw routine paints live-DPI glyphs."""
+    size = max(1, int(size))
     images = ImageList()
-    images.ImageSize = Size(20, 20)
+    images.ImageSize = Size(size, size)
     images.ColorDepth = ColorDepth.Depth32Bit
     for state in (0, 1, 2):
-        bmp = Bitmap(20, 20)
+        bmp = Bitmap(size, size)
         g = Graphics.FromImage(bmp)
-        qol_ui.set_graphics_quality(g, False)
         g.Clear(Color.Transparent)
-        g.FillRectangle(SolidBrush(qol_ui.color("field")), 2, 2, 16, 16)
-        g.DrawRectangle(Pen(qol_ui.color("muted"), 1.75), 2, 2, 16, 16)
-        if state == 1:
-            pen = Pen(qol_ui.color("accent"), 2.5)
-            g.DrawLine(pen, 4, 10, 8, 14)
-            g.DrawLine(pen, 8, 14, 16, 5)
-            pen.Dispose()
-        elif state == 2:
-            g.FillRectangle(SolidBrush(qol_ui.color("accent")), 5, 5, 10, 10)
         g.Dispose()
         images.Images.Add(bmp)
     return images
@@ -380,6 +371,23 @@ class CheckList(object):
         lv.KeyDown += self._key_down
         parent.Controls.Add(lv)
         self.lv = lv
+        lv.HandleCreated += self._sync_state_image_dpi
+        try:
+            lv.DpiChangedAfterParent += self._sync_state_image_dpi
+        except Exception:
+            pass
+
+    def _sync_state_image_dpi(self, sender, args):
+        try:
+            image_list = self.lv.StateImageList
+            target_size = qol_ui.dpi_value(self.lv, 20)
+            if image_list is not None and image_list.ImageSize.Width != target_size:
+                replacement = make_state_images(target_size)
+                self.lv.StateImageList = replacement
+                image_list.Dispose()
+                self.lv.Invalidate()
+        except Exception:
+            pass
 
     def _draw_subitem(self, sender, event):
         """Draw checklist rows with Graphite surfaces and orange selection."""
@@ -395,12 +403,40 @@ class CheckList(object):
         if event.ColumnIndex == 0:
             try:
                 state_index = int(event.Item.StateImageIndex)
-                if state_index >= 0 and sender.StateImageList is not None:
-                    state_image = sender.StateImageList.Images[state_index]
-                    image_y = event.Bounds.Y + max(0, (event.Bounds.Height - 20) // 2)
-                    event.Graphics.DrawImage(
-                        state_image, event.Bounds.X + 4, image_y, 20, 20)
-                    text_left = event.Bounds.X + 30
+                if state_index >= 0:
+                    icon_size = qol_ui.dpi_value(sender, 20)
+                    icon_x = event.Bounds.X + qol_ui.dpi_value(sender, 4)
+                    image_y = event.Bounds.Y + max(0, (event.Bounds.Height - icon_size) // 2)
+                    box_inset = qol_ui.dpi_value(sender, 2)
+                    box_size = qol_ui.dpi_value(sender, 16)
+                    box_rect = Rectangle(icon_x + box_inset, image_y + box_inset,
+                                         box_size, box_size)
+                    checked_state = int(event.Item.StateImageIndex)
+                    event.Graphics.FillRectangle(SolidBrush(qol_ui.color("field")), box_rect)
+                    event.Graphics.DrawRectangle(
+                        Pen(qol_ui.color("accent") if checked_state else qol_ui.color("muted"),
+                            float(qol_ui.dpi_value(sender, 1.75))), box_rect)
+                    if checked_state == 1:
+                        tick = Pen(qol_ui.color("accent"), float(qol_ui.dpi_value(sender, 2.5)))
+                        event.Graphics.DrawLine(
+                            tick, box_rect.X + qol_ui.dpi_value(sender, 3),
+                            box_rect.Y + qol_ui.dpi_value(sender, 8),
+                            box_rect.X + qol_ui.dpi_value(sender, 7),
+                            box_rect.Y + qol_ui.dpi_value(sender, 12))
+                        event.Graphics.DrawLine(
+                            tick, box_rect.X + qol_ui.dpi_value(sender, 7),
+                            box_rect.Y + qol_ui.dpi_value(sender, 12),
+                            box_rect.X + qol_ui.dpi_value(sender, 14),
+                            box_rect.Y + qol_ui.dpi_value(sender, 5))
+                        tick.Dispose()
+                    elif checked_state == 2:
+                        inner = qol_ui.dpi_value(sender, 6)
+                        mark = qol_ui.dpi_value(sender, 4)
+                        event.Graphics.FillRectangle(
+                            SolidBrush(qol_ui.color("accent")),
+                            box_rect.X + inner, box_rect.Y + inner,
+                            box_rect.Width - mark * 2, box_rect.Height - mark * 2)
+                    text_left = event.Bounds.X + qol_ui.dpi_value(sender, 30)
             except Exception:
                 pass
 
@@ -414,7 +450,7 @@ class CheckList(object):
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter
             | TextFormatFlags.EndEllipsis)
         if selected:
-            border_pen = Pen(qol_ui.color("accent"), 2.0)
+            border_pen = Pen(qol_ui.color("accent"), float(qol_ui.dpi_value(sender, 2)))
             event.Graphics.DrawRectangle(
                 border_pen, event.Bounds.X + 1, event.Bounds.Y + 1,
                 max(1, event.Bounds.Width - 3), max(1, event.Bounds.Height - 3))
@@ -572,12 +608,13 @@ class TargetPicker(object):
         self.clear_button.Click += self._clear_all_listed
 
     def layout(self, x, y, w, h):
+        s = lambda value: qol_ui.dpi_value(self.group, value)
         self.group.Location = Point(x, y)
         self.group.Size = Size(w, h)
-        self.search.Width = max(120, w - 178)
-        self.tick_button.Location = Point(w - 160, 20)
-        self.clear_button.Location = Point(w - 82, 20)
-        self.view_list.lv.Size = Size(w - 20, h - 62)
+        self.search.Width = max(s(120), w - s(178))
+        self.tick_button.Location = Point(w - s(160), s(20))
+        self.clear_button.Location = Point(w - s(82), s(20))
+        self.view_list.lv.Size = Size(w - s(20), h - s(62))
 
     def populate_views(self):
         tokens = tokens_of(self.search.Text)
@@ -645,10 +682,11 @@ class SourceViewPicker(object):
         self.search.TextChanged += (lambda sender, args: self.populate_views())
 
     def layout(self, x, y, w, h):
+        s = lambda value: qol_ui.dpi_value(self.group, value)
         self.group.Location = Point(x, y)
         self.group.Size = Size(w, h)
-        self.search.Width = w - 20
-        self.view_list.Size = Size(w - 20, h - 62)
+        self.search.Width = w - s(20)
+        self.view_list.Size = Size(w - s(20), h - s(62))
 
     def selected_key(self):
         try:
@@ -721,22 +759,28 @@ def swatch_back_color(group):
     return qol_ui.blend(SWATCH_COLORS[group % len(SWATCH_COLORS)], 0.28)
 
 
-def make_swatch_images():
+def make_swatch_images(size=16):
     """Index 0 = empty (keeps text aligned), 1.. = palette swatches."""
+    size = max(1, int(size))
+    scale = float(size) / 16.0
+    px = lambda value: max(1, int(round(value * scale)))
     images = ImageList()
-    images.ImageSize = Size(16, 16)
+    images.ImageSize = Size(size, size)
     images.ColorDepth = ColorDepth.Depth32Bit
-    blank = Bitmap(16, 16)
+    blank = Bitmap(size, size)
     gfx = Graphics.FromImage(blank)
     gfx.Clear(Color.Transparent)
     gfx.Dispose()
     images.Images.Add(blank)
     for r, g, b in SWATCH_COLORS:
-        bmp = Bitmap(16, 16)
+        bmp = Bitmap(size, size)
         gfx = Graphics.FromImage(bmp)
+        qol_ui.set_graphics_quality(gfx, False)
         gfx.Clear(Color.Transparent)
-        gfx.FillRectangle(SolidBrush(Color.FromArgb(r, g, b)), 1, 2, 13, 12)
-        gfx.DrawRectangle(Pen(qol_ui.color("border"), 1.0), 1, 2, 13, 12)
+        gfx.FillRectangle(SolidBrush(Color.FromArgb(r, g, b)),
+                          px(1), px(2), px(13), px(12))
+        gfx.DrawRectangle(Pen(qol_ui.color("border"), max(1.0, scale)),
+                          px(1), px(2), px(13), px(12))
         gfx.Dispose()
         images.Images.Add(bmp)
     return images
@@ -799,6 +843,11 @@ class ViewSelectList(object):
         lv.KeyDown += self._key_down
         self.group.Controls.Add(lv)
         self.lv = lv
+        lv.HandleCreated += self._sync_swatch_image_dpi
+        try:
+            lv.DpiChangedAfterParent += self._sync_swatch_image_dpi
+        except Exception:
+            pass
 
         # selecting many rows fires many events: refresh the link list once
         self.timer = Timer()
@@ -810,13 +859,26 @@ class ViewSelectList(object):
         self.clear_button.Click += self._clear_listed
 
     def layout(self, x, y, w, h):
+        s = lambda value: qol_ui.dpi_value(self.group, value)
         self.group.Location = Point(x, y)
         self.group.Size = Size(w, h)
-        self.search.Width = max(120, w - 178)
-        self.select_all_button.Location = Point(w - 160, 20)
-        self.clear_button.Location = Point(w - 82, 20)
-        self.lv.Size = Size(w - 20, h - 82)
-        self.legend.Location = Point(10, h - 24)
+        self.search.Width = max(s(120), w - s(178))
+        self.select_all_button.Location = Point(w - s(160), s(20))
+        self.clear_button.Location = Point(w - s(82), s(20))
+        self.lv.Size = Size(w - s(20), h - s(82))
+        self.legend.Location = Point(s(10), h - s(24))
+
+    def _sync_swatch_image_dpi(self, sender, args):
+        try:
+            image_list = self.lv.SmallImageList
+            target_size = qol_ui.dpi_value(self.lv, 16)
+            if image_list is not None and image_list.ImageSize.Width != target_size:
+                replacement = make_swatch_images(target_size)
+                self.lv.SmallImageList = replacement
+                image_list.Dispose()
+                self.lv.Invalidate()
+        except Exception:
+            pass
 
     def populate_views(self, notify=True):
         tokens = tokens_of(self.search.Text)
@@ -960,7 +1022,7 @@ footer_panel.Size = Size(form.ClientSize.Width, form.ClientSize.Height - 698)
 footer_panel.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom
 
 def draw_footer_separator(sender, event):
-    pen = Pen(qol_ui.color("border_deep"), 1.0)
+    pen = Pen(qol_ui.color("border_deep"), float(qol_ui.dpi_value(sender, 1)))
     try:
         event.Graphics.DrawLine(pen, 0, 0, sender.ClientSize.Width, 0)
     finally:
@@ -1553,56 +1615,59 @@ form.FormClosing += on_form_closing
 
 def layout_vis(*args):
     width, height = tab_vis.ClientSize.Width, tab_vis.ClientSize.Height
-    if width < 700 or height < 400:
+    s = lambda value: qol_ui.dpi_value(tab_vis, value)
+    if width < s(700) or height < s(400):
         return
-    picker_vis.layout(8, 8, 410, height - 16)
-    rw = width - RX - 8
-    list_h = max(120, height - 62 - 215)
-    filter_label.Location = Point(width - 8 - 320, 35)
-    link_filter.Location = Point(width - 8 - 250, 31)
+    picker_vis.layout(s(8), s(8), s(410), height - s(16))
+    rx = s(RX)
+    rw = width - rx - s(8)
+    list_h = max(s(120), height - s(62) - s(215))
+    filter_label.Location = Point(width - s(8) - s(320), s(35))
+    link_filter.Location = Point(width - s(8) - s(250), s(31))
     link_list.lv.Size = Size(rw, list_h)
-    y = 62 + list_h + 8
-    label_src.Location = Point(RX, y)
-    lbl_link_view_search.Location = Point(RX, y + 24)
-    link_view_search.Location = Point(RX, y + 44)
-    link_view_search.Size = Size(rw, 24)
-    link_view_combo.Location = Point(RX, y + 74)
-    link_view_combo.Size = Size(max(200, rw - 230), 26)
-    set_link_view_button.Location = Point(RX + rw - 220, y + 72)
+    y = s(62) + list_h + s(8)
+    label_src.Location = Point(rx, y)
+    lbl_link_view_search.Location = Point(rx, y + s(24))
+    link_view_search.Location = Point(rx, y + s(44))
+    link_view_search.Size = Size(rw, s(24))
+    link_view_combo.Location = Point(rx, y + s(74))
+    link_view_combo.Size = Size(max(s(200), rw - s(230)), s(26))
+    set_link_view_button.Location = Point(rx + rw - s(220), y + s(72))
     for i, b in enumerate((show_all_button, hide_all_button, keep_checked_button, reset_view_button)):
-        b.Location = Point(b.Location.X, y + 118)
-    tip_vis.Location = Point(RX, y + 160)
-    tip_vis.Size = Size(rw, 40)
+        b.Location = Point(b.Location.X, y + s(118))
+    tip_vis.Location = Point(rx, y + s(160))
+    tip_vis.Size = Size(rw, s(40))
 
 
 def layout_copy(*args):
     width, height = tab_copy.ClientSize.Width, tab_copy.ClientSize.Height
-    if width < 700 or height < 400 or source_picker is None or picker_copy is None:
+    s = lambda value: qol_ui.dpi_value(tab_copy, value)
+    if width < s(700) or height < s(400) or source_picker is None or picker_copy is None:
         return
-    gap = 8
-    margin = 8
+    gap = s(8)
+    margin = s(8)
     col_w = (width - (margin * 2) - gap) // 2
-    selector_h = min(360, max(270, height - 276))
-    source_picker.layout(margin, 8, col_w, selector_h)
-    picker_copy.layout(margin + col_w + gap, 8, col_w, selector_h)
+    selector_h = min(s(360), max(s(270), height - s(276)))
+    source_picker.layout(margin, s(8), col_w, selector_h)
+    picker_copy.layout(margin + col_w + gap, s(8), col_w, selector_h)
 
-    controls_y = selector_h + 18
+    controls_y = selector_h + s(18)
     link_search_label.Location = Point(margin, controls_y)
-    link_search.Location = Point(margin, controls_y + 20)
-    link_search.Width = min(440, col_w)
-    link_combo.Location = Point(margin, controls_y + 50)
-    link_combo.Width = min(440, col_w)
-    all_links_check.Location = Point(margin, controls_y + 80)
+    link_search.Location = Point(margin, controls_y + s(20))
+    link_search.Width = min(s(440), col_w)
+    link_combo.Location = Point(margin, controls_y + s(50))
+    link_combo.Width = min(s(440), col_w)
+    all_links_check.Location = Point(margin, controls_y + s(80))
 
     option_x = margin + col_w + gap
-    transfer_linked_check.Location = Point(option_x, controls_y + 20)
-    copy_hidden_check.Location = Point(option_x, controls_y + 48)
+    transfer_linked_check.Location = Point(option_x, controls_y + s(20))
+    copy_hidden_check.Location = Point(option_x, controls_y + s(48))
 
-    summary_y = controls_y + 112
+    summary_y = controls_y + s(112)
     summary_box.Location = Point(margin, summary_y)
-    summary_box.Size = Size(width - margin * 2, max(64, height - summary_y - 54))
-    queue_copy_button.Location = Point(width - 396, height - 42)
-    clear_copy_button.Location = Point(width - 178, height - 42)
+    summary_box.Size = Size(width - margin * 2, max(s(64), height - summary_y - s(54)))
+    queue_copy_button.Location = Point(width - s(396), height - s(42))
+    clear_copy_button.Location = Point(width - s(178), height - s(42))
 
 
 tab_vis.SizeChanged += layout_vis

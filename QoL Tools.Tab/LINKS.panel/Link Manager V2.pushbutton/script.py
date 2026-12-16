@@ -37,7 +37,7 @@ from Autodesk.Revit.DB import (
     ExternalFileUtils, ModelPathUtils, ElementId, Transaction, SubTransaction
 )
 from System.Windows.Forms import (
-    Form, Label, ComboBox, ComboBoxStyle, TextBox, Button, GroupBox,
+    Form, Label, ComboBox, ComboBoxStyle, TextBox, Button, GroupBox, Panel,
     AnchorStyles, FormStartPosition, FormBorderStyle, DialogResult, FlatStyle,
     CheckBox, MessageBox, MessageBoxButtons, MessageBoxIcon, TabControl,
     TabPage, ScrollBars, ListView, ListViewItem, ColumnHeaderStyle, ImageList,
@@ -873,6 +873,24 @@ form.MinimumSize = Size(1180, 760)
 form.BackColor = qol_ui.color("bg")
 form.Font = Font("Segoe UI", 9)
 
+# Approved near-neutral Graphite footer band (#222523).
+footer_panel = Panel()
+footer_panel.Location = Point(0, 698)
+footer_panel.Size = Size(form.ClientSize.Width, form.ClientSize.Height - 698)
+footer_panel.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom
+
+def draw_footer_separator(sender, event):
+    pen = Pen(qol_ui.color("border_deep"), 1.0)
+    try:
+        event.Graphics.DrawLine(pen, 0, 0, sender.ClientSize.Width, 0)
+    finally:
+        pen.Dispose()
+
+footer_panel.Paint += draw_footer_separator
+footer_panel.BackColor = qol_ui.color("footer")
+form.Controls.Add(footer_panel)
+footer_panel.SendToBack()
+
 tabs = add(form, TabControl(), 8, 8, 1244, 690, ALL_ANCHOR)
 tab_vis = TabPage()
 tab_vis.Text = "Link Manager (show / hide links per view)"
@@ -1532,6 +1550,14 @@ load_link_view_control()
 refresh_pending_label()
 
 qol_ui.style_form(form)
+
+# Reapply after the shared styler so the dedicated footer shade is retained.
+footer_color = qol_ui.color("footer")
+footer_panel.BackColor = footer_color
+status_label.BackColor = footer_color
+pending_label.BackColor = footer_color
+footer_panel.SendToBack()
+
 qol_ui.use_tab_buttons(form, tabs)
 dialog_result = form.ShowDialog()
 

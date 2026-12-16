@@ -18,17 +18,29 @@ COLOR = (255, 128, 0)      # orange, distinct from Check Stairs' red
 # property name, setter name, kind
 FIELDS = (
     ("ProjectionLineColor", "SetProjectionLineColor", "color"),
-    ("ProjectionLineWeight", "SetProjectionLineWeight", "int"),
+    ("ProjectionLineWeight", "SetProjectionLineWeight", "invalid_int"),
     ("ProjectionLinePatternId", "SetProjectionLinePatternId", "id"),
     ("CutLineColor", "SetCutLineColor", "color"),
-    ("CutLineWeight", "SetCutLineWeight", "int"),
+    ("CutLineWeight", "SetCutLineWeight", "invalid_int"),
     ("CutLinePatternId", "SetCutLinePatternId", "id"),
+
     ("SurfaceForegroundPatternId", "SetSurfaceForegroundPatternId", "id"),
     ("SurfaceForegroundPatternColor", "SetSurfaceForegroundPatternColor", "color"),
     ("IsSurfaceForegroundPatternVisible", "SetSurfaceForegroundPatternVisible", "bool"),
+    ("SurfaceBackgroundPatternId", "SetSurfaceBackgroundPatternId", "id"),
+    ("SurfaceBackgroundPatternColor", "SetSurfaceBackgroundPatternColor", "color"),
+    ("IsSurfaceBackgroundPatternVisible", "SetSurfaceBackgroundPatternVisible", "bool"),
+
     ("CutForegroundPatternId", "SetCutForegroundPatternId", "id"),
     ("CutForegroundPatternColor", "SetCutForegroundPatternColor", "color"),
     ("IsCutForegroundPatternVisible", "SetCutForegroundPatternVisible", "bool"),
+    ("CutBackgroundPatternId", "SetCutBackgroundPatternId", "id"),
+    ("CutBackgroundPatternColor", "SetCutBackgroundPatternColor", "color"),
+    ("IsCutBackgroundPatternVisible", "SetCutBackgroundPatternVisible", "bool"),
+
+    ("Halftone", "SetHalftone", "bool"),
+    ("Transparency", "SetSurfaceTransparency", "transparency"),
+    ("DetailLevel", "SetDetailLevel", "detail"),
 )
 
 
@@ -65,20 +77,31 @@ def _key(doc, view):
 
 
 def _capture(settings):
+    """Serialize every Revit 2025 element-override property we may replace."""
     saved = {}
     for name, _, kind in FIELDS:
-        value = getattr(settings, name)
-        if kind == "color":
-            if value.IsValid:
-                saved[name] = [int(value.Red), int(value.Green), int(value.Blue)]
-        elif kind == "id":
-            if _idv(value) != -1:
-                saved[name] = _idv(value)
-        elif kind == "int":
-            if value != -1:
+        try:
+            value = getattr(settings, name)
+            if kind == "color":
+                if value.IsValid:
+                    saved[name] = [int(value.Red), int(value.Green), int(value.Blue)]
+            elif kind == "id":
+                if _idv(value) != -1:
+                    saved[name] = _idv(value)
+            elif kind == "invalid_int":
+                if int(value) != -1:
+                    saved[name] = int(value)
+            elif kind == "bool":
+                # Store both True and False. Omission would lose explicit
+                # false values such as Halftone=False or visible=False.
+                saved[name] = bool(value)
+            elif kind == "transparency":
                 saved[name] = int(value)
-        elif not value:                   # visible is the default
-            saved[name] = False
+            elif kind == "detail":
+                saved[name] = str(value)
+        except Exception:
+            # Keep compatibility with API builds that do not expose a field.
+            continue
     return saved
 
 
@@ -88,11 +111,23 @@ def _restore_settings(saved):
         if name not in saved:
             continue
         value = saved[name]
-        if kind == "color":
-            value = DB.Color(*value)
-        elif kind == "id":
-            value = DB.ElementId(value)
-        getattr(settings, setter)(value)
+        try:
+            if kind == "color":
+                value = DB.Color(*value)
+            elif kind == "id":
+                value = DB.ElementId(value)
+            elif kind == "invalid_int":
+                value = int(value)
+            elif kind == "bool":
+                value = bool(value)
+            elif kind == "transparency":
+                value = int(value)
+            elif kind == "detail":
+                value = getattr(DB.ViewDetailLevel, value)
+            getattr(settings, setter)(value)
+        except Exception:
+            # Do not lose other saved properties if one API field differs.
+            continue
     return settings
 
 
@@ -157,16 +192,6 @@ def apply(doc, view, element_ids):
 
     red = DB.Color(*COLOR)
     fill = _solid_fill_id(doc)
-    settings = DB.OverrideGraphicSettings()
-    settings.SetProjectionLineColor(red)
-    settings.SetProjectionLineWeight(6)
-    settings.SetCutLineColor(red)
-    settings.SetCutLineWeight(6)
-    if fill is not None:
-        settings.SetSurfaceForegroundPatternId(fill)
-        settings.SetSurfaceForegroundPatternColor(red)
-        settings.SetCutForegroundPatternId(fill)
-        settings.SetCutForegroundPatternColor(red)
 
     saved, count = {}, 0
     transaction = DB.Transaction(doc, "Check Dist highlight")
@@ -176,9 +201,26 @@ def apply(doc, view, element_ids):
             element = doc.GetElement(element_id)
             if element is None:
                 continue
-            original = _capture(view.GetElementOverrides(element_id))
+
+            original_settings = view.GetElementOverrides(element_id)
+            original = _capture(original_settings)
+
+            # Clone current settings and change only this tool's highlight
+            # properties. Existing patterns, transparency, halftone and
+            # detail-level overrides remain untouched.
+            highlighted_settings = DB.OverrideGraphicSettings(original_settings)
+            highlighted_settings.SetProjectionLineColor(red)
+            highlighted_settings.SetProjectionLineWeight(6)
+            highlighted_settings.SetCutLineColor(red)
+            highlighted_settings.SetCutLineWeight(6)
+            if fill is not None:
+                highlighted_settings.SetSurfaceForegroundPatternId(fill)
+                highlighted_settings.SetSurfaceForegroundPatternColor(red)
+                highlighted_settings.SetCutForegroundPatternId(fill)
+                highlighted_settings.SetCutForegroundPatternColor(red)
+
             try:
-                view.SetElementOverrides(element_id, settings)
+                view.SetElementOverrides(element_id, highlighted_settings)
             except Exception:
                 continue
             saved[element.UniqueId] = original

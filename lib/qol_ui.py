@@ -625,11 +625,16 @@ def style_output(output):
         border: 0 !important;
         border-top: 1px solid #454545 !important;
     }
-    input, select, textarea, button {
+    input, select, textarea {
+        color: #F2F2F2 !important;
+        background: #2A2A2A !important;
+        border: 1px solid #454545 !important;
+    }
+    button, button:focus, button:active {
         color: #F2F2F2 !important;
         background: #2A2A2A !important;
         border: 0 !important;
-        border-radius: 6px !important;
+        border-radius: 8px !important;
         outline: none !important;
     }
     ::selection {

@@ -1,0 +1,95 @@
+name: Release checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  python-and-bundles:
+    name: Python syntax and pyRevit bundle validation
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Validate Python files and bundle metadata
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check pyyaml
+          $python = @'
+          import ast
+          from pathlib import Path
+          import sys
+          import yaml
+
+          root = Path(".")
+          python_files = sorted(root.rglob("*.py"))
+          errors = []
+
+          for path in python_files:
+              try:
+                  source = path.read_text(encoding="utf-8-sig")
+                  compile(source, str(path), "exec")
+                  ast.parse(source, filename=str(path))
+              except Exception as exc:
+                  errors.append("{}: {}".format(path, exc))
+
+          bundle_files = sorted(root.rglob("bundle.yaml"))
+          for path in bundle_files:
+              try:
+                  data = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
+                  if data is None:
+                      errors.append("{}: empty YAML document".format(path))
+              except Exception as exc:
+                  errors.append("{}: invalid YAML: {}".format(path, exc))
+
+          pushbuttons = sorted((root / "QoL Tools.Tab").rglob("*.pushbutton"))
+          for button in pushbuttons:
+              for required in ("bundle.yaml", "script.py", "icon.png"):
+                  candidate = button / required
+                  if not candidate.is_file():
+                      errors.append("{}: missing {}".format(button, required))
+
+          print("Python files checked: {}".format(len(python_files)))
+          print("Bundle YAML files checked: {}".format(len(bundle_files)))
+          print("Pushbutton bundles checked: {}".format(len(pushbuttons)))
+
+          if errors:
+              print("\nVALIDATION ERRORS:")
+              for error in errors:
+                  print(" - " + error)
+              sys.exit(1)
+
+          print("Python syntax, YAML metadata, and pushbutton structure passed.")
+          '@
+          $python | python -
+
+      - name: Validate PowerShell syntax
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem -Path . -Recurse -File -Filter *.ps1
+          $failed = $false
+          foreach ($file in $files) {
+              $tokens = $null
+              $parseErrors = $null
+              [System.Management.Automation.Language.Parser]::ParseFile(
+                  $file.FullName,
+                  [ref]$tokens,
+                  [ref]$parseErrors
+              ) | Out-Null
+              if ($parseErrors.Count -gt 0) {
+                  $failed = $true
+                  Write-Host "Syntax errors in $($file.FullName):" -ForegroundColor Red
+                  $parseErrors | ForEach-Object { Write-Host $_.Message -ForegroundColor Red }
+              }
+          }
+          Write-Host "PowerShell files checked: $($files.Count)"
+          if ($failed) { exit 1 }

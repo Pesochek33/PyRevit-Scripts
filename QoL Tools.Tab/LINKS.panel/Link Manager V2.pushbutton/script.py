@@ -869,16 +869,18 @@ form.MinimizeBox = False
 form.MaximizeBox = True
 form.ClientSize = Size(1260, 820)
 form.MinimumSize = Size(1180, 760)
-form.BackColor = Color.White
+form.BackColor = qol_ui.color("bg")
 form.Font = Font("Segoe UI", 9)
 
 tabs = add(form, TabControl(), 8, 8, 1244, 690, ALL_ANCHOR)
 tab_vis = TabPage()
 tab_vis.Text = "Link Manager (show / hide links per view)"
-tab_vis.BackColor = Color.White
+tab_vis.UseVisualStyleBackColor = False
+tab_vis.BackColor = qol_ui.color("panel")
 tab_copy = TabPage()
 tab_copy.Text = "Link Transfer (source view -> target views)"
-tab_copy.BackColor = Color.White
+tab_copy.UseVisualStyleBackColor = False
+tab_copy.BackColor = qol_ui.color("panel")
 tabs.TabPages.Add(tab_vis)
 tabs.TabPages.Add(tab_copy)
 
@@ -895,8 +897,7 @@ apply_button = button(form, "Apply Changes", 1060, 762, 188, 36,
                       AnchorStyles.Bottom | AnchorStyles.Right)
 apply_button.DialogResult = DialogResult.OK
 apply_button.Font = Font("Segoe UI", 9, FontStyle.Bold)
-apply_button.BackColor = Color.FromArgb(225, 239, 255)
-apply_button.FlatStyle = FlatStyle.Standard
+qol_ui.style_button(apply_button, "approve")
 form.AcceptButton = apply_button
 form.CancelButton = cancel_button
 
@@ -1410,7 +1411,7 @@ summary_box.Multiline = True
 summary_box.ReadOnly = True
 summary_box.ScrollBars = ScrollBars.Vertical
 summary_box.WordWrap = True
-summary_box.BackColor = Color.White
+summary_box.BackColor = qol_ui.color("field")
 queue_copy_button = button(tab_copy, "Queue Transfer", 820, 610, 210, 34)
 clear_copy_button = button(tab_copy, "Clear Queue", 1040, 610, 168, 34)
 

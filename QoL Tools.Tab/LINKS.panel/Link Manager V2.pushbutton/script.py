@@ -39,7 +39,7 @@ from Autodesk.Revit.DB import (
 from System.Windows.Forms import (
     Form, Label, ComboBox, ComboBoxStyle, TextBox, Button, GroupBox, Panel,
     AnchorStyles, FormStartPosition, FormBorderStyle, DialogResult, FlatStyle,
-    CheckBox, MessageBox, MessageBoxButtons, MessageBoxIcon, TabControl,
+    CheckBox, TabControl,
     TabPage, ScrollBars, ListView, ListViewItem, ColumnHeaderStyle, ImageList,
     ColorDepth, Keys, Control, MouseButtons, ListViewHitTestLocations,
     TextRenderer, View as WinView, Timer
@@ -56,10 +56,6 @@ while not os.path.isdir(os.path.join(_qol_root, "lib")) and os.path.dirname(_qol
 sys.path.insert(0, os.path.join(_qol_root, "lib"))
 import qol_ui
 
-try:
-    from pyrevit import forms
-except Exception:
-    forms = None
 try:
     from pyrevit import script
     output = script.get_output()

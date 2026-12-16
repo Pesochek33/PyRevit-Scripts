@@ -369,7 +369,7 @@ def _button_role_from_text(caption):
 def _rounded_path(x, y, width, height, radius):
     """Closed rounded-rectangle path (float geometry, used for smooth edges)."""
     x, y, width, height = float(x), float(y), float(width), float(height)
-    diameter = max(1.0, float(radius) * 2.0)
+    diameter = max(1.0, min(float(radius) * 2.0, width, height))
     path = SDD2.GraphicsPath()
     path.AddArc(x, y, diameter, diameter, 180.0, 90.0)
     path.AddArc(x + width - diameter, y, diameter, diameter, 270.0, 90.0)
@@ -446,10 +446,11 @@ def _paint_smooth_button(sender, event):
 
     border = int(flat.BorderSize)
     half = border / 2.0
+    shape_w = width - border - 1
+    shape_h = height - border - 1
     radius = min(float(dpi_value(sender, _BUTTON_RADIUS.get(id(sender), 12))),
-                 (height - border) / 2.0, (width - border) / 2.0)
-    path = _rounded_path(half, half, width - border - 1, height - border - 1,
-                         max(1.0, radius))
+                 shape_w / 2.0, shape_h / 2.0)
+    path = _rounded_path(half, half, shape_w, shape_h, max(1.0, radius))
     brush = SD.SolidBrush(fill)
     try:
         graphics.FillPath(brush, path)
@@ -804,7 +805,7 @@ def _draw_groupbox_border(sender, event):
     try:
         width = int(sender.ClientSize.Width)
         height = int(sender.ClientSize.Height)
-        top = dpi_value(sender, 7)
+        top = max(dpi_value(sender, 4), int(sender.Font.Height) // 2)   # where the native frame sits
         if width < 8 or height < top + 8:
             return
         try:
@@ -823,6 +824,17 @@ def _draw_groupbox_border(sender, event):
             graphics.ExcludeClip(SD.Rectangle(
                 max(0, title_start - 4), 0,
                 max(1, title_end - title_start + 4), top * 2 + 1))
+            # WinForms already drew its own square flat frame under this one;
+            # wipe it with the surface colour so only the rounded outline stays.
+            band = max(3, dpi_value(sender, 3))
+            eraser = SD.SolidBrush(sender.BackColor)
+            try:
+                graphics.FillRectangle(eraser, 0, max(0, top - band), width, band * 2)
+                graphics.FillRectangle(eraser, 0, top, band, height - top)
+                graphics.FillRectangle(eraser, width - band, top, band, height - top)
+                graphics.FillRectangle(eraser, 0, height - band, width, band)
+            finally:
+                eraser.Dispose()
             graphics.DrawPath(pen, path)
         finally:
             path.Dispose()

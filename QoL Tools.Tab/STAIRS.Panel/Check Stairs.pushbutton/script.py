@@ -1,4 +1,6 @@
-﻿# -*- coding: utf-8 -*-
+#! python3
+# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """Stair Check
 
 Checks component-based stairs against riser / tread / Blondel limits
@@ -7,8 +9,6 @@ and highlights failed stairs RED in the active view.
 Select component-based stairs to check. Failed stairs are highlighted RED
 in the active view. Shift-click the button to remove this tool's red overrides.
 """
-# pyRevit CPython3 engine (pyRevit 5+, Revit 2025)
-#! python3
 
 __title__ = "Stair\nCheck"
 __author__ = ""

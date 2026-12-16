@@ -390,6 +390,29 @@ _BUTTON_ROLE = {}
 _SMOOTH_BUTTONS = set()
 
 
+def _backdrop_color(control):
+    """Colour actually visible behind a control's corners.
+
+    A button's Parent is often the form while a footer/panel sibling sits
+    behind it in z-order, so the parent's BackColor would leave dark corners.
+    The nearest opaque sibling behind the button that fully contains it wins.
+    """
+    parent = control.Parent
+    if parent is None:
+        return color("bg")
+    try:
+        bounds = control.Bounds
+        controls = parent.Controls
+        for index in range(int(controls.GetChildIndex(control)) + 1, int(controls.Count)):
+            other = controls[index]
+            if (other.Visible and other.BackColor.A == 255
+                    and other.Bounds.Contains(bounds)):
+                return other.BackColor
+    except Exception:
+        pass
+    return parent.BackColor
+
+
 def _paint_smooth_button(sender, event):
     graphics = event.Graphics
     width = int(sender.ClientSize.Width)
@@ -397,10 +420,10 @@ def _paint_smooth_button(sender, event):
     if width < 3 or height < 3:
         return
     try:
-        parent_back = sender.Parent.BackColor if sender.Parent is not None else color("bg")
+        parent_back = _backdrop_color(sender)
     except Exception:
         parent_back = color("bg")
-    graphics.Clear(parent_back)               # square corners vanish into the parent
+    graphics.Clear(parent_back)               # square corners vanish into what is behind
     set_graphics_quality(graphics, False)
 
     flat = sender.FlatAppearance
@@ -774,12 +797,15 @@ _GROUPBOX_BORDER_HOOKS = set()
 
 
 def _draw_groupbox_border(sender, event):
-    set_graphics_quality(event.Graphics, False)
-    pen = SD.Pen(color("border"), float(dpi_value(sender, 2)))
+    graphics = event.Graphics
+    set_graphics_quality(graphics, False)
+    stroke = float(max(1, dpi_value(sender, 2)))
+    pen = SD.Pen(color("border"), stroke)
     try:
         width = int(sender.ClientSize.Width)
         height = int(sender.ClientSize.Height)
-        if width < 2 or height < 12:
+        top = dpi_value(sender, 7)
+        if width < 8 or height < top + 8:
             return
         try:
             measured = WF.TextRenderer.MeasureText(str(sender.Text), sender.Font)
@@ -788,13 +814,18 @@ def _draw_groupbox_border(sender, event):
             title_width = 80
         title_start = dpi_value(sender, 8)
         title_end = min(width - dpi_value(sender, 8), title_start + title_width)
-        y = dpi_value(sender, 7)
-        graphics = event.Graphics
-        graphics.DrawLine(pen, 0, y, max(0, title_start - 4), y)
-        graphics.DrawLine(pen, title_end, y, width - 1, y)
-        graphics.DrawLine(pen, 0, y, 0, height - 1)
-        graphics.DrawLine(pen, width - 1, y, width - 1, height - 1)
-        graphics.DrawLine(pen, 0, height - 1, width - 1, height - 1)
+        half = stroke / 2.0
+        radius = min(dpi_value(sender, LIST_RADIUS), (height - top) // 2, width // 2)
+        path = _rounded_path(half, top + half, width - stroke - 1,
+                             height - top - stroke - 1, max(1, radius))
+        try:
+            # leave a gap in the top edge for the caption
+            graphics.ExcludeClip(SD.Rectangle(
+                max(0, title_start - 4), 0,
+                max(1, title_end - title_start + 4), top * 2 + 1))
+            graphics.DrawPath(pen, path)
+        finally:
+            path.Dispose()
     finally:
         pen.Dispose()
 
@@ -951,6 +982,11 @@ def _style_one(control):
 
     if isinstance(control, WF.GroupBox):
         _set_surface(control, "panel")
+        try:
+            if control.Parent is not None and control.Parent.BackColor.A == 255:
+                control.BackColor = control.Parent.BackColor
+        except Exception:
+            pass
         control.FlatStyle = WF.FlatStyle.Flat
         key = id(control)
         if key not in _GROUPBOX_BORDER_HOOKS:
@@ -965,15 +1001,9 @@ def _style_one(control):
             # through getattr rather than invalid dotted syntax.
             no_border = getattr(WF.BorderStyle, "None")
             if control.BorderStyle != no_border:
-                if control.AutoScroll:
-                    # a bordered scrolling panel is a list in all but name
-                    _register_list(control)
-                else:
-                    control.BorderStyle = no_border
-                    key = id(control)
-                    if key not in _PANEL_BORDER_HOOKS:
-                        control.Paint += _draw_panel_border
-                        _PANEL_BORDER_HOOKS.add(key)
+                # bordered panels (and scrolling ones, which act as lists)
+                # get the same smooth rounded frame as the lists
+                _register_list(control)
         except Exception:
             pass
         _native_theme(control)

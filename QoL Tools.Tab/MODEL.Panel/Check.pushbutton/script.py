@@ -57,14 +57,10 @@ from Autodesk.Revit.DB import (
     LocationPoint, PlanarFace, ShellLayerType, StorageType, Wall, WallKind)
 from System.Windows.Forms import (
     Form, Label, TextBox, Button, GroupBox, CheckBox, RadioButton,
-    ComboBox, ComboBoxStyle, MessageBox, MessageBoxButtons, MessageBoxIcon, DialogResult,
+    ComboBox, ComboBoxStyle, DialogResult,
     FormStartPosition, FormBorderStyle)
 from System.Drawing import Point, Size, Color
 
-try:
-    from pyrevit import forms
-except Exception:
-    forms = None
 
 try:
     from pyrevit import script

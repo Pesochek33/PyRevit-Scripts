@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.join(_root, "lib"))
 
 import qol_highlight
 import qol_ui
+import qol_ui_graphite
 
 uidoc = __revit__.ActiveUIDocument
 count = qol_highlight.clear(uidoc.Document, uidoc.ActiveView)

@@ -11,6 +11,7 @@ while not os.path.isdir(os.path.join(_qol_root, "lib")) and os.path.dirname(_qol
     _qol_root = os.path.dirname(_qol_root)
 sys.path.insert(0, os.path.join(_qol_root, "lib"))
 import qol_ui
+import qol_ui_graphite
 
 from pyrevit import script
 from pyrevit.loader import sessionmgr

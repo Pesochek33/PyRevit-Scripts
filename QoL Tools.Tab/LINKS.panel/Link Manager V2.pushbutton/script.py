@@ -55,6 +55,7 @@ while not os.path.isdir(os.path.join(_qol_root, "lib")) and os.path.dirname(_qol
     _qol_root = os.path.dirname(_qol_root)
 sys.path.insert(0, os.path.join(_qol_root, "lib"))
 import qol_ui
+import qol_ui_graphite
 
 try:
     from pyrevit import forms
@@ -655,7 +656,7 @@ def make_swatch_images():
         gfx = Graphics.FromImage(bmp)
         gfx.Clear(Color.Transparent)
         gfx.FillRectangle(SolidBrush(Color.FromArgb(r, g, b)), 1, 2, 13, 12)
-        gfx.DrawRectangle(Pen(Color.FromArgb(70, 70, 70), 1.0), 1, 2, 13, 12)
+        gfx.DrawRectangle(Pen(qol_ui.color("border"), 1.0), 1, 2, 13, 12)
         gfx.Dispose()
         images.Images.Add(bmp)
     return images

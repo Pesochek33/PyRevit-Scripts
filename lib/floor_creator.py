@@ -12,6 +12,7 @@ import time
 import uuid
 
 import qol_ui
+import qol_ui_graphite
 
 clr.AddReference("RevitAPI")
 clr.AddReference("RevitAPIUI")

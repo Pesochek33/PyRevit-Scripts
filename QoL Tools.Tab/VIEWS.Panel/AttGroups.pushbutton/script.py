@@ -35,7 +35,6 @@ clr.AddReference("System.Windows.Forms")
 clr.AddReference("System.Drawing")
 
 import Autodesk.Revit.DB as DB
-from Autodesk.Revit.UI import TaskDialog
 import System.Windows.Forms as WF
 import System.Drawing as SD
 

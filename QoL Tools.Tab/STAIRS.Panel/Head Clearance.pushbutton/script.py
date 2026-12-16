@@ -61,7 +61,7 @@ uidoc = __revit__.ActiveUIDocument
 doc = uidoc.Document
 view = doc.ActiveView
 output = script.get_output()
-qol_ui.style_output(output)
+output = qol_ui.style_output(output)
 
 
 # ---------- 2D helpers (u = along the view, v = elevation) ----------

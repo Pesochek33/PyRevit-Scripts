@@ -1,3 +1,5 @@
+#! python3
+# -*- coding: utf-8 -*-
 # -*- coding: utf-8 -*-
 """Global appearance settings for the QoL Tools extension."""
 

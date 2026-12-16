@@ -42,6 +42,7 @@ GRAPHITE = {
     "muted": (184, 184, 184),
     "border": (69, 69, 69),
     "border_deep": (42, 46, 54),  # darker divider
+    "tab_active_border": (157, 126, 91),  # warm muted bronze, distinct from Apply green
 
     # Neutral controls
     "button": (51, 51, 51),
@@ -202,33 +203,72 @@ def _button_role_from_text(caption):
     return None
 
 
+def _round_button(button, radius=6):
+    """Clip a WinForms button to a softly rounded rectangle."""
+    try:
+        width = max(1, int(button.Width))
+        height = max(1, int(button.Height))
+        radius = max(2, min(int(radius), int(height / 2), int(width / 2)))
+        path = SD.Drawing2D.GraphicsPath()
+        diameter = radius * 2
+        path.AddArc(0, 0, diameter, diameter, 180, 90)
+        path.AddArc(width - diameter - 1, 0, diameter, diameter, 270, 90)
+        path.AddArc(width - diameter - 1, height - diameter - 1,
+                    diameter, diameter, 0, 90)
+        path.AddArc(0, height - diameter - 1, diameter, diameter, 90, 90)
+        path.CloseFigure()
+        old_region = button.Region
+        button.Region = SD.Region(path)
+        path.Dispose()
+        if old_region is not None:
+            old_region.Dispose()
+    except Exception:
+        pass
+
+
+_ROUNDED_BUTTONS = set()
+
+
 def style_button(button, role=None):
     if role is None:
         role = _button_role_from_text(button.Text)
     button.FlatStyle = WF.FlatStyle.Flat
     button.UseVisualStyleBackColor = False
-    button.FlatAppearance.BorderSize = 1
+    # No bright/native outline around ordinary buttons.
+    button.FlatAppearance.BorderSize = 0
 
     if role == "approve":
         button.BackColor = color("approve")
         button.ForeColor = color("approve_text")
-        button.FlatAppearance.BorderColor = color("approve_border")
         button.FlatAppearance.MouseOverBackColor = color("approve_hover")
         button.FlatAppearance.MouseDownBackColor = color("approve_pressed")
         button.Font = font(button.Font.SizeInPoints, SD.FontStyle.Bold)
     elif role == "refuse":
         button.BackColor = color("refuse")
         button.ForeColor = color("refuse_text")
-        button.FlatAppearance.BorderColor = color("refuse_border")
         button.FlatAppearance.MouseOverBackColor = color("refuse_hover")
         button.FlatAppearance.MouseDownBackColor = color("refuse_pressed")
         button.Font = font(button.Font.SizeInPoints, SD.FontStyle.Bold)
+    elif role == "tab-active":
+        button.BackColor = color("panel")
+        button.ForeColor = color("text")
+        button.FlatAppearance.BorderSize = 1
+        button.FlatAppearance.BorderColor = color("tab_active_border")
+        button.FlatAppearance.MouseOverBackColor = color("panel_alt")
+        button.FlatAppearance.MouseDownBackColor = color("panel_alt")
     else:
         button.BackColor = color("button")
         button.ForeColor = color("text")
-        button.FlatAppearance.BorderColor = color("border")
         button.FlatAppearance.MouseOverBackColor = color("button_hover")
         button.FlatAppearance.MouseDownBackColor = color("button_pressed")
+
+    _round_button(button, 6)
+    key = id(button)
+    if key not in _ROUNDED_BUTTONS:
+        def refresh_rounding(sender, args):
+            _round_button(sender, 6)
+        button.SizeChanged += refresh_rounding
+        _ROUNDED_BUTTONS.add(key)
 
 
 _PANEL_BORDER_HOOKS = set()
@@ -438,8 +478,11 @@ def use_tab_buttons(form, tabs):
     def refresh(sender=None, args=None):
         for index, item in enumerate(buttons):
             active = index == tabs.SelectedIndex
-            item.BackColor = color("accent" if active else "button")
-            item.ForeColor = color("bg" if active else "text")
+            style_button(item, "tab-active" if active else None)
+            if not active:
+                item.BackColor = color("panel")
+                item.FlatAppearance.BorderSize = 0
+
 
     def chooser(index):
         def on_click(sender, args):

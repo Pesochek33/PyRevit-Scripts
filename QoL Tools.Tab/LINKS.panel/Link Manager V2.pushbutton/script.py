@@ -48,13 +48,54 @@ from System.Drawing import (
     Point, Size, Rectangle, Font, FontStyle, Color, Bitmap, Graphics, Pen, SolidBrush)
 
 import sys
+import importlib
 
-# shared QoL Tools look (lib folder next to the .tab folder)
+# Shared QoL Tools library. CPython can retain an older module in sys.modules
+# after the extension files have been updated.
 _qol_root = os.path.dirname(os.path.abspath(__file__))
 while not os.path.isdir(os.path.join(_qol_root, "lib")) and os.path.dirname(_qol_root) != _qol_root:
     _qol_root = os.path.dirname(_qol_root)
-sys.path.insert(0, os.path.join(_qol_root, "lib"))
-import qol_ui
+_qol_lib = os.path.normcase(os.path.abspath(os.path.join(_qol_root, "lib")))
+_qol_expected_module = os.path.normcase(os.path.join(_qol_lib, "qol_ui.py"))
+
+# Ensure this extension's own library is first and discard a stale module
+# imported from a different extension folder.
+sys.path[:] = [p for p in sys.path
+               if os.path.normcase(os.path.abspath(p or os.curdir)) != _qol_lib]
+sys.path.insert(0, _qol_lib)
+_qol_cached = sys.modules.get("qol_ui")
+if _qol_cached is not None:
+    _qol_cached_path = os.path.normcase(os.path.abspath(
+        getattr(_qol_cached, "__file__", "") or ""))
+    if _qol_cached_path == _qol_expected_module:
+        try:
+            qol_ui = importlib.reload(_qol_cached)
+        except Exception:
+            sys.modules.pop("qol_ui", None)
+            import qol_ui
+    else:
+        sys.modules.pop("qol_ui", None)
+        import qol_ui
+else:
+    import qol_ui
+
+# Backward-compatible fallback for a session that still has an older
+# shared library loaded. Keep callers working even if reload is unavailable.
+if not hasattr(qol_ui, "set_graphics_quality"):
+    import System.Drawing.Drawing2D as _qol_drawing2d
+    import System.Drawing.Text as _qol_drawingtext
+
+    def _qol_set_graphics_quality(graphics, smooth_text=True):
+        try:
+            graphics.SmoothingMode = _qol_drawing2d.SmoothingMode.AntiAlias
+            graphics.PixelOffsetMode = _qol_drawing2d.PixelOffsetMode.HighQuality
+            graphics.CompositingQuality = _qol_drawing2d.CompositingQuality.HighQuality
+            if smooth_text:
+                graphics.TextRenderingHint = _qol_drawingtext.TextRenderingHint.ClearTypeGridFit
+        except Exception:
+            pass
+
+    qol_ui.set_graphics_quality = _qol_set_graphics_quality
 
 try:
     from pyrevit import script

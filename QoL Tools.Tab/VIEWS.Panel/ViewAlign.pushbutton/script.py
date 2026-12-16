@@ -435,11 +435,32 @@ def ask_settings(sheet, items):
     middle = text(anchor_panel, "VIEW", 162, 66, 64, 24)
     middle.TextAlign = SD.ContentAlignment.MiddleCenter
 
-    text(form, "Preview", 424, 14, 200)
+    text(form, "Preview", 424, 14, 90)
+    text(form, "Wheel: zoom  |  Left-drag: pan", 520, 15, 260, muted=True)
+
     preview = WF.PictureBox()
     preview.Location = SD.Point(424, 40)
     preview.Size = SD.Size(596, 548)
+    preview.TabStop = True
     form.Controls.Add(preview)
+
+    # Navigation state belongs only to the preview. It does not change
+    # the planned viewport positions or any Revit model geometry.
+    preview_nav = {
+        "zoom": 1.0,
+        "offset_x": 0.0,
+        "offset_y": 0.0,
+        "dragging": False,
+        "last_x": 0,
+        "last_y": 0
+    }
+
+    reset_preview_button = WF.Button()
+    reset_preview_button.Text = "Reset view"
+    reset_preview_button.Location = SD.Point(900, 10)
+    reset_preview_button.Size = SD.Size(110, 26)
+    form.Controls.Add(reset_preview_button)
+
     warning = text(form, "", 424, 596, 340, 40, muted=True)
 
     controls = {}
@@ -534,10 +555,18 @@ def ask_settings(sheet, items):
         high_x = max(b["right"] for b in everything)
         low_y = min(b["bottom"] for b in everything)
         high_y = max(b["top"] for b in everything)
-        scale = min((preview.Width - 24) / max(high_x - low_x, 1e-6),
-                    (preview.Height - 24) / max(high_y - low_y, 1e-6))
-        shift_x = (preview.Width - (high_x - low_x) * scale) / 2.0
-        shift_y = (preview.Height - (high_y - low_y) * scale) / 2.0
+
+        # First calculate the original fit-to-preview transform. Navigation
+        # is then applied on top of that transform.
+        fit_scale = min((preview.Width - 24) / max(high_x - low_x, 1e-6),
+                        (preview.Height - 24) / max(high_y - low_y, 1e-6))
+        base_shift_x = (preview.Width - (high_x - low_x) * fit_scale) / 2.0
+        base_shift_y = (preview.Height - (high_y - low_y) * fit_scale) / 2.0
+
+        zoom = preview_nav["zoom"]
+        scale = fit_scale * zoom
+        shift_x = base_shift_x * zoom + preview_nav["offset_x"]
+        shift_y = base_shift_y * zoom + preview_nav["offset_y"]
 
         def rect(b):
             return SD.Rectangle(
@@ -569,7 +598,75 @@ def ask_settings(sheet, items):
         if warning.Text != message:
             warning.Text = message
 
+    def preview_mouse_enter(sender, args):
+        # PictureBox is not normally in the tab order. Focus it on hover so
+        # Windows delivers the mouse-wheel event to the preview control.
+        try:
+            preview.Focus()
+        except:
+            pass
+
+    def preview_mouse_down(sender, args):
+        if args.Button == WF.MouseButtons.Left:
+            preview_nav["dragging"] = True
+            preview_nav["last_x"] = args.X
+            preview_nav["last_y"] = args.Y
+            preview.Capture = True
+            preview.Cursor = WF.Cursors.SizeAll
+
+    def preview_mouse_move(sender, args):
+        if not preview_nav["dragging"]:
+            return
+        dx = args.X - preview_nav["last_x"]
+        dy = args.Y - preview_nav["last_y"]
+        preview_nav["offset_x"] += dx
+        preview_nav["offset_y"] += dy
+        preview_nav["last_x"] = args.X
+        preview_nav["last_y"] = args.Y
+        preview.Invalidate()
+
+    def preview_mouse_up(sender, args):
+        if args.Button == WF.MouseButtons.Left:
+            preview_nav["dragging"] = False
+            preview.Capture = False
+            preview.Cursor = WF.Cursors.Default
+
+    def preview_mouse_wheel(sender, args):
+        old_zoom = preview_nav["zoom"]
+        requested_factor = math.pow(1.15, float(args.Delta) / 120.0)
+        new_zoom = max(0.25, min(8.0, old_zoom * requested_factor))
+        if abs(new_zoom - old_zoom) < 1e-9:
+            return
+
+        actual_factor = new_zoom / old_zoom
+
+        # Keep the sheet point beneath the mouse stationary while zooming.
+        preview_nav["offset_x"] = args.X + (
+            preview_nav["offset_x"] - args.X
+        ) * actual_factor
+        preview_nav["offset_y"] = args.Y + (
+            preview_nav["offset_y"] - args.Y
+        ) * actual_factor
+        preview_nav["zoom"] = new_zoom
+        preview.Invalidate()
+
+    def reset_preview(sender=None, args=None):
+        preview_nav["zoom"] = 1.0
+        preview_nav["offset_x"] = 0.0
+        preview_nav["offset_y"] = 0.0
+        preview_nav["dragging"] = False
+        preview.Capture = False
+        preview.Cursor = WF.Cursors.Default
+        preview.Invalidate()
+
     preview.Paint += paint
+    preview.MouseEnter += preview_mouse_enter
+    preview.MouseDown += preview_mouse_down
+    preview.MouseMove += preview_mouse_move
+    preview.MouseUp += preview_mouse_up
+    preview.MouseWheel += preview_mouse_wheel
+    reset_preview_button.Click += reset_preview
+
     layout_box.SelectedIndexChanged += refresh
     sort_box.SelectedIndexChanged += refresh
     for radio in anchors:

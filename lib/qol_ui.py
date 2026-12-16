@@ -243,10 +243,10 @@ def style_button(button, role=None):
         button.NotifyDefault(False)
     except Exception:
         pass
-    # Prevent the native dotted focus cue from appearing as a bright outline.
-    # Enter remains supported by the form-level default-button handler.
+    # Prevent the native dotted focus cue on the primary Apply/Run and
+    # custom tab buttons. Leave ordinary and Cancel buttons keyboard-reachable.
     try:
-        button.TabStop = False
+        button.TabStop = role not in ("approve", "tab-active")
     except Exception:
         pass
 

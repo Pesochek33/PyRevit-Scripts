@@ -1,11 +1,14 @@
 # -*- coding: utf-8 -*-
-"""Shared look for every QoL Tools window: Huninn font, dark / light theme that
-follows Revit, soft cold green approve buttons and soft cold red refuse buttons.
+"""Shared appearance and global settings for all QoL Tools windows.
 
-Works under both the CPython3 and IronPython engines.
+The selected theme is stored per Windows user. The default follows Revit;
+Graphite can be selected globally from the QoL Settings ribbon button.
+Compatible with the pyRevit CPython 3 engine.
 """
 
 import os
+import json
+import tempfile
 
 import clr
 clr.AddReference("System.Windows.Forms")
@@ -23,8 +26,8 @@ except Exception:
 FONT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                          "fonts", "Huninn-Regular.ttf")
 
-APPROVE_TEXTS = ("run", "apply", "apply changes", "create floors", "ok", "yes")
-REFUSE_TEXTS = ("cancel", "no", "close")
+APPROVE_TEXTS = ("run", "apply", "apply changes", "create floors", "create floor", "confirm", "save", "update", "continue", "ok", "yes")
+REFUSE_TEXTS = ("cancel", "no", "close", "back", "not now")
 
 LIGHT = {
     "bg": (246, 247, 249), "field": (255, 255, 255), "text": (28, 32, 38),
@@ -44,8 +47,119 @@ DARK = {
 }
 
 
+# ---------------------------------------------------------------------
+# Global theme preference
+# ---------------------------------------------------------------------
+GRAPHITE = {
+    "bg": (22, 22, 22),
+    "panel": (32, 32, 32),
+    "panel_alt": (37, 37, 37),
+    "field": (42, 42, 42),
+    "text": (242, 242, 242),
+    "muted": (184, 184, 184),
+    "border": (69, 69, 69),
+    "button": (51, 51, 51),
+    "button_hover": (69, 69, 69),
+    "button_pressed": (38, 38, 38),
+    "accent": (110, 168, 254),
+    "approve": (43, 70, 61),
+    "approve_text": (216, 238, 229),
+    "approve_border": (82, 119, 105),
+    "approve_hover": (55, 88, 76),
+    "approve_pressed": (32, 55, 47),
+    "refuse": (74, 51, 57),
+    "refuse_text": (241, 222, 227),
+    "refuse_border": (122, 85, 95),
+    "refuse_hover": (93, 62, 70),
+    "refuse_pressed": (56, 37, 43),
+    "good": (119, 201, 154),
+    "bad": (229, 139, 145),
+    "warning": (224, 185, 112),
+    "info": (132, 176, 224),
+}
+
+LIGHT.update({
+    "panel": (241, 243, 246), "panel_alt": (234, 237, 242),
+    "button_hover": (220, 225, 232), "button_pressed": (204, 211, 220),
+    "approve_border": (92, 151, 131), "approve_hover": (159, 211, 192),
+    "approve_pressed": (143, 196, 177),
+    "refuse_border": (177, 113, 128), "refuse_hover": (241, 200, 208),
+    "refuse_pressed": (222, 167, 179),
+    "warning": (168, 119, 34), "info": (52, 122, 176),
+})
+DARK.update({
+    "panel": (39, 42, 49), "panel_alt": (46, 50, 59),
+    "button_hover": (73, 79, 91), "button_pressed": (48, 53, 62),
+    "approve_border": (98, 158, 138), "approve_hover": (70, 131, 112),
+    "approve_pressed": (48, 96, 81),
+    "refuse_border": (168, 100, 116), "refuse_hover": (151, 83, 101),
+    "refuse_pressed": (103, 55, 69),
+    "warning": (232, 190, 112), "info": (125, 177, 224),
+})
+
+SETTINGS_FOLDER = "QoLTools"
+SETTINGS_FILENAME = "ui_settings.json"
+VALID_THEMES = ("revit", "graphite")
+
+
+def _settings_path():
+    root = os.environ.get("LOCALAPPDATA")
+    if not root:
+        root = os.path.expanduser("~")
+    return os.path.join(root, SETTINGS_FOLDER, SETTINGS_FILENAME)
+
+
+def get_theme():
+    """Return the persisted theme name: revit or graphite."""
+    try:
+        with open(_settings_path(), "r") as stream:
+            data = json.load(stream)
+        name = str(data.get("theme", "revit")).strip().lower()
+        return name if name in VALID_THEMES else "revit"
+    except Exception:
+        return "revit"
+
+
+def save_theme(name):
+    """Persist the global theme for the current Windows user."""
+    name = str(name).strip().lower()
+    if name not in VALID_THEMES:
+        raise ValueError("Unsupported QoL Tools theme: {}".format(name))
+
+    target = _settings_path()
+    folder = os.path.dirname(target)
+    if not os.path.isdir(folder):
+        os.makedirs(folder)
+
+    descriptor, temporary = tempfile.mkstemp(
+        prefix="qol_ui_settings_", suffix=".tmp", dir=folder)
+    try:
+        with os.fdopen(descriptor, "w") as stream:
+            json.dump({"version": 1, "theme": name}, stream, indent=2)
+        if os.path.isfile(target):
+            os.remove(target)
+        os.rename(temporary, target)
+    except Exception:
+        try:
+            if os.path.isfile(temporary):
+                os.remove(temporary)
+        except Exception:
+            pass
+        raise
+    return target
+
+
+def _active_palette():
+    if get_theme() == "graphite":
+        return GRAPHITE
+    return DARK if is_dark() else LIGHT
+
+
+
 def is_dark():
-    """Revit's own UI theme (2024+); Windows app theme as a fallback."""
+    """True for Graphite or when Revit / Windows is using dark mode."""
+    if get_theme() == "graphite":
+        return True
     try:
         from Autodesk.Revit.UI import UIThemeManager, UITheme
         return UIThemeManager.CurrentTheme == UITheme.Dark
@@ -62,8 +176,9 @@ def is_dark():
 
 
 def color(name):
-    r, g, b = (DARK if is_dark() else LIGHT)[name]
-    return SD.Color.FromArgb(r, g, b)
+    palette = _active_palette()
+    r, g, b = palette.get(name, palette["text"])
+    return SD.Color.FromArgb(int(r), int(g), int(b))
 
 
 def blend(rgb, amount, base="field"):
@@ -159,36 +274,73 @@ def _dark_title_bar(form):
         apply_now()
 
 
+def _button_role_from_text(caption):
+    caption = str(caption).strip().lower()
+    for phrase in APPROVE_TEXTS:
+        if caption == phrase or caption.startswith(phrase + " ") or caption.startswith(phrase + "..."):
+            return "approve"
+    for phrase in REFUSE_TEXTS:
+        if caption == phrase or caption.startswith(phrase + " ") or caption.startswith(phrase + "..."):
+            return "refuse"
+    return None
+
+
 def style_button(button, role=None):
     if role is None:
-        text = str(button.Text).strip().lower()
-        if text in APPROVE_TEXTS:
-            role = "approve"
-        elif text in REFUSE_TEXTS:
-            role = "refuse"
+        role = _button_role_from_text(button.Text)
     button.FlatStyle = WF.FlatStyle.Flat
     button.UseVisualStyleBackColor = False
     button.FlatAppearance.BorderSize = 1
-    if role in ("approve", "refuse"):
-        button.BackColor = color(role)
-        button.ForeColor = color(role + "_text")
-        button.FlatAppearance.BorderColor = color(role)
+
+    if role == "approve":
+        button.BackColor = color("approve")
+        button.ForeColor = color("approve_text")
+        button.FlatAppearance.BorderColor = color("approve_border")
+        button.FlatAppearance.MouseOverBackColor = color("approve_hover")
+        button.FlatAppearance.MouseDownBackColor = color("approve_pressed")
+        button.Font = font(button.Font.SizeInPoints, SD.FontStyle.Bold)
+    elif role == "refuse":
+        button.BackColor = color("refuse")
+        button.ForeColor = color("refuse_text")
+        button.FlatAppearance.BorderColor = color("refuse_border")
+        button.FlatAppearance.MouseOverBackColor = color("refuse_hover")
+        button.FlatAppearance.MouseDownBackColor = color("refuse_pressed")
         button.Font = font(button.Font.SizeInPoints, SD.FontStyle.Bold)
     else:
         button.BackColor = color("button")
         button.ForeColor = color("text")
         button.FlatAppearance.BorderColor = color("border")
+        button.FlatAppearance.MouseOverBackColor = color("button_hover")
+        button.FlatAppearance.MouseDownBackColor = color("button_pressed")
+
+
+_PANEL_BORDER_HOOKS = set()
+
+
+def _draw_panel_border(sender, event):
+    pen = SD.Pen(color("border"), 1.0)
+    try:
+        width = int(sender.ClientSize.Width)
+        height = int(sender.ClientSize.Height)
+        if width > 1 and height > 1:
+            event.Graphics.DrawRectangle(pen, 0, 0, width - 1, height - 1)
+    finally:
+        pen.Dispose()
 
 
 def _style_one(control):
     old = control.Font
     if old is not None and old.FontFamily.Name != "Segoe UI Symbol":
         control.Font = font(old.SizeInPoints, old.Style)
-    muted = control.ForeColor.ToArgb() == SD.Color.DimGray.ToArgb()
+    try:
+        muted = control.ForeColor.ToArgb() == SD.Color.DimGray.ToArgb()
+    except Exception:
+        muted = False
 
     if isinstance(control, WF.Button):
         style_button(control)
         return
+
     if isinstance(control, (WF.TextBox, WF.ListView, WF.ListBox)):
         control.BackColor = color("field")
         control.ForeColor = color("text")
@@ -196,16 +348,57 @@ def _style_one(control):
             control.BorderStyle = WF.BorderStyle.FixedSingle
         _native_theme(control)
         return
+
     if isinstance(control, WF.ComboBox):
         control.FlatStyle = WF.FlatStyle.Flat
         control.BackColor = color("field")
         control.ForeColor = color("text")
         _native_theme(control, "DarkMode_CFD")
         return
+
+    if isinstance(control, WF.GroupBox):
+        control.BackColor = color("panel")
+        control.ForeColor = color("text")
+        control.FlatStyle = WF.FlatStyle.Flat
+        return
+
+    if isinstance(control, WF.Panel):
+        control.BackColor = color("panel")
+        try:
+            if control.BorderStyle != WF.BorderStyle.None:
+                control.BorderStyle = WF.BorderStyle.None
+                key = id(control)
+                if key not in _PANEL_BORDER_HOOKS:
+                    control.Paint += _draw_panel_border
+                    _PANEL_BORDER_HOOKS.add(key)
+        except Exception:
+            pass
+        _native_theme(control)
+        return
+
+    if isinstance(control, WF.Label):
+        try:
+            control.BackColor = control.Parent.BackColor if control.Parent is not None else color("bg")
+        except Exception:
+            control.BackColor = color("bg")
+        control.ForeColor = color("muted" if muted else "text")
+        return
+
+    if isinstance(control, (WF.CheckBox, WF.RadioButton)):
+        try:
+            control.BackColor = control.Parent.BackColor
+        except Exception:
+            control.BackColor = color("bg")
+        control.ForeColor = color("text")
+        return
+
+    if isinstance(control, WF.PictureBox):
+        control.BackColor = color("panel")
+        control.ForeColor = color("text")
+        return
+
     control.BackColor = color("bg")
     control.ForeColor = color("muted" if muted else "text")
-    if isinstance(control, WF.Panel):
-        _native_theme(control)
 
 
 def style_tree(control):
@@ -326,6 +519,98 @@ def confirm(text, title="QoL Tools"):
     """True when the user answers Yes."""
     return _dialog(text, title, [("No", WF.DialogResult.No),
                                  ("Yes", WF.DialogResult.Yes)]) == WF.DialogResult.Yes
+
+
+# ---------------------------------------------------------------------
+# Global settings dialog
+# ---------------------------------------------------------------------
+def show_settings():
+    """Show the per-user global QoL Tools appearance settings."""
+    form = WF.Form()
+    form.Text = "QoL Settings"
+    form.StartPosition = WF.FormStartPosition.CenterScreen
+    form.FormBorderStyle = WF.FormBorderStyle.FixedDialog
+    form.MaximizeBox = False
+    form.MinimizeBox = False
+    form.ShowInTaskbar = False
+    form.ClientSize = SD.Size(470, 236)
+
+    heading = WF.Label()
+    heading.Text = "Global appearance"
+    heading.Location = SD.Point(18, 18)
+    heading.Size = SD.Size(420, 24)
+    heading.Font = font(11.0, SD.FontStyle.Bold)
+    form.Controls.Add(heading)
+
+    description = WF.Label()
+    description.Text = "Choose the appearance used by every QoL Tools window."
+    description.Location = SD.Point(18, 48)
+    description.Size = SD.Size(430, 22)
+    form.Controls.Add(description)
+
+    theme_label = WF.Label()
+    theme_label.Text = "Theme"
+    theme_label.Location = SD.Point(18, 91)
+    theme_label.Size = SD.Size(100, 22)
+    form.Controls.Add(theme_label)
+
+    theme_combo = WF.ComboBox()
+    theme_combo.DropDownStyle = WF.ComboBoxStyle.DropDownList
+    theme_combo.Location = SD.Point(122, 87)
+    theme_combo.Size = SD.Size(320, 28)
+    theme_combo.Items.Add("Follow Revit theme (default)")
+    theme_combo.Items.Add("Graphite")
+    theme_combo.SelectedIndex = 1 if get_theme() == "graphite" else 0
+    form.Controls.Add(theme_combo)
+
+    note = WF.Label()
+    note.Text = "Graphite uses a near-black background, matching graphite borders,\n"
+    note.Text += "soft green Apply / Run buttons and soft red Cancel / Close buttons."
+    note.Location = SD.Point(18, 132)
+    note.Size = SD.Size(430, 42)
+    form.Controls.Add(note)
+
+    apply_button = WF.Button()
+    apply_button.Text = "Apply"
+    apply_button.Location = SD.Point(266, 188)
+    apply_button.Size = SD.Size(82, 30)
+    form.Controls.Add(apply_button)
+
+    cancel_button = WF.Button()
+    cancel_button.Text = "Cancel"
+    cancel_button.Location = SD.Point(358, 188)
+    cancel_button.Size = SD.Size(84, 30)
+    form.Controls.Add(cancel_button)
+
+    form.AcceptButton = apply_button
+    form.CancelButton = cancel_button
+    saved = [False]
+
+    def apply_choice(sender, args):
+        try:
+            selected = "graphite" if theme_combo.SelectedIndex == 1 else "revit"
+            save_theme(selected)
+            saved[0] = True
+            form.Close()
+        except Exception as ex:
+            message("The QoL Tools theme could not be saved.\n\n{}".format(ex),
+                    "QoL Settings")
+
+    apply_button.Click += apply_choice
+    cancel_button.Click += (lambda sender, args: form.Close())
+
+    style_form(form)
+    style_button(apply_button, "approve")
+    style_button(cancel_button, "refuse")
+
+    form.ShowDialog()
+    form.Dispose()
+
+    if saved[0]:
+        message("Appearance saved. All QoL Tools windows opened from now on "
+                "will use the selected theme.", "QoL Settings")
+    return saved[0]
+
 
 
 # ---------------------------------------------------------------------

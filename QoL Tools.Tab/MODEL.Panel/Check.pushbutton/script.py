@@ -34,7 +34,16 @@ grid lines to the wall base/top is not checked.
 __title__ = "Whole Number\nCheck"
 __author__ = ""
 
+import os
 import sys
+
+# shared QoL Tools look (lib folder next to the .tab folder)
+_qol_root = os.path.dirname(os.path.abspath(__file__))
+while not os.path.isdir(os.path.join(_qol_root, "lib")) and os.path.dirname(_qol_root) != _qol_root:
+    _qol_root = os.path.dirname(_qol_root)
+sys.path.insert(0, os.path.join(_qol_root, "lib"))
+import qol_ui
+import qol_highlight
 
 import clr
 clr.AddReference("RevitAPI")
@@ -50,7 +59,7 @@ from System.Windows.Forms import (
     Form, Label, TextBox, Button, GroupBox, CheckBox, RadioButton,
     ComboBox, ComboBoxStyle, MessageBox, MessageBoxButtons, MessageBoxIcon, DialogResult,
     FormStartPosition, FormBorderStyle)
-from System.Drawing import Point, Size
+from System.Drawing import Point, Size, Color
 
 try:
     from pyrevit import forms
@@ -75,13 +84,7 @@ doc = uidoc.Document
 
 
 def alert(message, title=APP_TITLE):
-    if forms is not None:
-        try:
-            forms.alert(message, title=title)
-            return
-        except Exception:
-            pass
-    MessageBox.Show(message, title, MessageBoxButtons.OK, MessageBoxIcon.Information)
+    qol_ui.message(message, title)
 
 
 def idv(element_id):
@@ -147,7 +150,7 @@ def ask_options():
     form.FormBorderStyle = FormBorderStyle.FixedDialog
     form.MaximizeBox = False
     form.MinimizeBox = False
-    form.ClientSize = Size(440, 448)
+    form.ClientSize = Size(440, 476)
 
     box = GroupBox(); box.Text = "Scope"
     box.Location = Point(12, 10); box.Size = Size(416, 84)
@@ -203,14 +206,24 @@ def ask_options():
     c_select.AutoSize = True; c_select.Checked = False
     c_select.Location = Point(16, 372)
     form.Controls.Add(c_select)
+    c_highlight = CheckBox()
+    c_highlight.Text = "Temporarily highlight wrong elements in the active view"
+    c_highlight.AutoSize = True; c_highlight.Checked = False
+    c_highlight.Location = Point(16, 398)
+    form.Controls.Add(c_highlight)
+    hint = Label(); hint.Text = "Shift-click the Check Dist button to remove the highlight."
+    hint.AutoSize = True; hint.ForeColor = Color.DimGray
+    hint.Location = Point(34, 420)
+    form.Controls.Add(hint)
 
     ok = Button(); ok.Text = "Run"; ok.DialogResult = DialogResult.OK
-    ok.Location = Point(250, 406); ok.Size = Size(80, 28)
+    ok.Location = Point(250, 440); ok.Size = Size(80, 28)
     cancel = Button(); cancel.Text = "Cancel"; cancel.DialogResult = DialogResult.Cancel
-    cancel.Location = Point(342, 406); cancel.Size = Size(80, 28)
+    cancel.Location = Point(342, 440); cancel.Size = Size(80, 28)
     form.Controls.Add(ok); form.Controls.Add(cancel)
     form.AcceptButton = ok; form.CancelButton = cancel
 
+    qol_ui.style_form(form)
     if form.ShowDialog() != DialogResult.OK:
         return None
     try:
@@ -225,6 +238,7 @@ def ask_options():
         "end_mode": ("loc", "int", "ext")[combo.SelectedIndex],
         "tol": max(abs(values["tol"]), MIN_TOL_MM), "max_gap": values["max_gap"],
         "overlap": values["overlap"], "select": c_select.Checked,
+        "highlight": c_highlight.Checked,
     }
 
 
@@ -683,6 +697,19 @@ def main():
 
     head = ("# ❌ {} non-whole distance(s) found" if total_bad else
             "# ✅ All checked distances are whole mm").format(total_bad)
+    if opts["highlight"]:
+        try:
+            if failing:
+                count = qol_highlight.apply(doc, doc.ActiveView, failing)
+                lines.append("---")
+                lines.append("**Highlighted {} element(s) orange** in view '{}' (elements not shown in "
+                             "this view cannot be seen). Shift-click Check Dist to remove.".format(
+                                 count, doc.ActiveView.Name))
+            else:
+                qol_highlight.clear(doc, doc.ActiveView)
+        except Exception as ex:
+            lines.append("**Highlight not applied:** {}".format(ex))
+
     lines.insert(0, head)
     lines.insert(1, "**Scope:** {}  |  **Tolerance:** {} mm".format(opts["scope"], tol))
     show_report(APP_TITLE, lines)

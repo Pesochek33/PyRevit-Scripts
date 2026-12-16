@@ -47,6 +47,15 @@ from System.Windows.Forms import (
 from System.Drawing import (
     Point, Size, Font, FontStyle, Color, Bitmap, Graphics, Pen, SolidBrush)
 
+import sys
+
+# shared QoL Tools look (lib folder next to the .tab folder)
+_qol_root = os.path.dirname(os.path.abspath(__file__))
+while not os.path.isdir(os.path.join(_qol_root, "lib")) and os.path.dirname(_qol_root) != _qol_root:
+    _qol_root = os.path.dirname(_qol_root)
+sys.path.insert(0, os.path.join(_qol_root, "lib"))
+import qol_ui
+
 try:
     from pyrevit import forms
 except Exception:
@@ -63,13 +72,7 @@ active_view = __revit__.ActiveUIDocument.ActiveView
 
 
 def alert(message, title=APP_TITLE):
-    if forms is not None:
-        try:
-            forms.alert(message, title=title)
-            return
-        except Exception:
-            pass
-    MessageBox.Show(message, title, MessageBoxButtons.OK, MessageBoxIcon.Information)
+    qol_ui.message(message, title)
 
 
 if doc.IsFamilyDocument:
@@ -280,14 +283,14 @@ def make_state_images():
         bmp = Bitmap(16, 16)
         g = Graphics.FromImage(bmp)
         g.Clear(Color.Transparent)
-        g.FillRectangle(SolidBrush(Color.White), 1, 1, 13, 13)
-        g.DrawRectangle(Pen(Color.FromArgb(70, 70, 70), 1.0), 1, 1, 13, 13)
+        g.FillRectangle(SolidBrush(qol_ui.color("field")), 1, 1, 13, 13)
+        g.DrawRectangle(Pen(qol_ui.color("muted"), 1.0), 1, 1, 13, 13)
         if state == 1:
-            pen = Pen(Color.FromArgb(20, 90, 200), 2.0)
+            pen = Pen(qol_ui.color("accent"), 2.0)
             g.DrawLine(pen, 3, 8, 6, 11)
             g.DrawLine(pen, 6, 11, 12, 4)
         elif state == 2:
-            g.FillRectangle(SolidBrush(Color.FromArgb(20, 90, 200)), 4, 4, 7, 7)
+            g.FillRectangle(SolidBrush(qol_ui.color("accent")), 4, 4, 7, 7)
         g.Dispose()
         images.Images.Add(bmp)
     return images
@@ -325,6 +328,12 @@ class CheckList(object):
         lv.CheckBoxes = False
         lv.LabelEdit = False
         lv.StateImageList = make_state_images()
+        # Windows collapses a multi-selection to the clicked row before
+        # MouseDown is raised, so remember what was selected before the click.
+        self.before_click = []
+        lv.MouseMove += self._remember_selection
+        lv.MouseUp += self._remember_selection
+        lv.KeyUp += self._remember_selection
         lv.MouseDown += self._mouse_down
         lv.KeyDown += self._key_down
         parent.Controls.Add(lv)
@@ -335,6 +344,7 @@ class CheckList(object):
         lv = self.lv
         lv.BeginUpdate()
         lv.Items.Clear()
+        self.before_click = []
         widest = 0
         for text, state in entries:
             item = ListViewItem(text)
@@ -365,6 +375,10 @@ class CheckList(object):
             self.set_state(i, new_state)
         self.on_change(indices, new_state)
 
+    def _remember_selection(self, sender, e):
+        if int(Control.MouseButtons) == 0 or int(e.Button if hasattr(e, "Button") else 0):
+            self.before_click = self.selected_indices()
+
     def _mouse_down(self, sender, e):
         if e.Button != MouseButtons.Left:
             return
@@ -381,7 +395,12 @@ class CheckList(object):
             return                      # Ctrl/Shift on the name = select only
         index = info.Item.Index
         selected = self.selected_indices()
+        if on_box and index in self.before_click and len(self.before_click) > 1:
+            selected = [i for i in self.before_click if i < self.count()]
+            for i in selected:
+                self.lv.Items[i].Selected = True
         indices = selected if (index in selected and len(selected) > 1) else [index]
+        self.before_click = selected
         self._toggle(indices, index)
 
     def _key_down(self, sender, e):
@@ -618,9 +637,7 @@ signature_groups = {}      # change signature -> group number (stable colour)
 
 
 def swatch_back_color(group):
-    r, g, b = SWATCH_COLORS[group % len(SWATCH_COLORS)]
-    return Color.FromArgb(int(r * 0.22 + 255 * 0.78), int(g * 0.22 + 255 * 0.78),
-                          int(b * 0.22 + 255 * 0.78))
+    return qol_ui.blend(SWATCH_COLORS[group % len(SWATCH_COLORS)], 0.28)
 
 
 def make_swatch_images():
@@ -681,9 +698,12 @@ class ViewSelectList(object):
         self.clear_button = button(self.group, "Clear", w - 82, 20, 72, 26,
                                    AnchorStyles.Top | AnchorStyles.Right)
 
+        self.legend = label(self.group, "[T] = view template,  colour = queued change",
+                            10, h - 24, w - 20, 18, gray=True,
+                            anchor=AnchorStyles.Bottom | AnchorStyles.Left)
         lv = ListView()
         lv.Location = Point(10, 52)
-        lv.Size = Size(w - 20, h - 62)
+        lv.Size = Size(w - 20, h - 82)
         lv.Anchor = ALL_ANCHOR
         lv.View = WinView.Details
         lv.HeaderStyle = getattr(ColumnHeaderStyle, "None")
@@ -714,7 +734,8 @@ class ViewSelectList(object):
         self.search.Width = max(120, w - 178)
         self.select_all_button.Location = Point(w - 160, 20)
         self.clear_button.Location = Point(w - 82, 20)
-        self.lv.Size = Size(w - 20, h - 62)
+        self.lv.Size = Size(w - 20, h - 82)
+        self.legend.Location = Point(10, h - 24)
 
     def populate_views(self, notify=True):
         tokens = tokens_of(self.search.Text)
@@ -771,7 +792,7 @@ class ViewSelectList(object):
     def _recompute(self, notify):
         self.views = [all_views_by_key[r["key"]] for r in view_records
                       if r["key"] in self.selected_keys and r["key"] in all_views_by_key]
-        self.group.Text = "{} - {} selected ({} shown)   [T] = template, colour = queued change".format(
+        self.group.Text = "{} - {} selected ({} shown)".format(
             self.title, len(self.views), len(self.view_choices))
         if notify:
             self.on_changed()
@@ -1403,10 +1424,10 @@ def on_form_closing(sender, args):
         return
     n = pending_count()
     if n:
-        answer = MessageBox.Show(
+        answer = qol_ui.confirm(
             "Discard {} queued change(s) without applying them?".format(n),
-            APP_TITLE, MessageBoxButtons.YesNo, MessageBoxIcon.Question)
-        if answer != DialogResult.Yes:
+            APP_TITLE)
+        if not answer:
             args.Cancel = True
 
 
@@ -1499,7 +1520,7 @@ source_picker = SourceViewPicker(tab_copy, 8, 8, 600, 340, refresh_summary,
                                  initial_key=active_view_key)
 picker_copy = TargetPicker(tab_copy, 616, 8, 600, 340, update_copy_controls,
                            title="Target Views",
-                           initial_keys=[])
+                           initial_keys=[], toggle_on_text=False)
 
 picker_vis.populate_views()
 source_picker.populate_views()
@@ -1508,6 +1529,8 @@ populate_link_combo()
 load_link_view_control()
 refresh_pending_label()
 
+qol_ui.style_form(form)
+qol_ui.use_tab_buttons(form, tabs)
 dialog_result = form.ShowDialog()
 
 

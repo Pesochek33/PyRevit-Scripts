@@ -16,6 +16,16 @@ import clr
 import math
 import re
 import uuid
+import os
+import sys
+
+# shared QoL Tools look (lib folder next to the .tab folder)
+_qol_root = os.path.dirname(os.path.abspath(__file__))
+while not os.path.isdir(os.path.join(_qol_root, "lib")) and os.path.dirname(_qol_root) != _qol_root:
+    _qol_root = os.path.dirname(_qol_root)
+sys.path.insert(0, os.path.join(_qol_root, "lib"))
+import qol_ui
+import qol_layout
 
 clr.AddReference("RevitAPI")
 clr.AddReference("RevitAPIUI")
@@ -79,21 +89,6 @@ def natural_key(value):
         else (1, part)
         for part in parts if part
     )
-
-
-def parse_mm(text):
-
-    value = float(
-        str(text).strip().replace(",", ".")
-    )
-
-    if math.isnan(value) or math.isinf(value):
-        raise ValueError("Invalid distance.")
-
-    if value < 0:
-        raise ValueError("Distance cannot be negative.")
-
-    return value
 
 
 def get_view_name(viewport):
@@ -368,6 +363,240 @@ def calculate_title_target(box, label, anchor, gap):
 
 
 
+def ask_settings(sheet, items):
+    """Settings dialog with live preview. Returns (settings, ordered items,
+    planned centres) or None."""
+    count = len(items)
+    columns = int(math.ceil(math.sqrt(count)))
+    result = {}
+
+    form = WF.Form()
+    form.Text = "Viewport Aligner - " + sheet.SheetNumber
+    form.ClientSize = SD.Size(1040, 652)
+    form.StartPosition = WF.FormStartPosition.CenterScreen
+    form.FormBorderStyle = WF.FormBorderStyle.FixedDialog
+    form.MaximizeBox = False
+    form.MinimizeBox = False
+    form.TopMost = True
+
+    def text(parent, value, x, y, w, h=22, muted=False):
+        item = WF.Label()
+        item.Text = value
+        item.Location = SD.Point(x, y)
+        item.Size = SD.Size(w, h)
+        if muted:
+            item.ForeColor = SD.Color.DimGray
+        parent.Controls.Add(item)
+        return item
+
+    def combo(y, options):
+        item = WF.ComboBox()
+        item.Location = SD.Point(170, y)
+        item.Size = SD.Size(232, 26)
+        item.DropDownStyle = WF.ComboBoxStyle.DropDownList
+        for option in options:
+            item.Items.Add(option)
+        item.SelectedIndex = 0
+        form.Controls.Add(item)
+        return item
+
+    title = text(form, "Viewport Aligner", 20, 14, 300, 30)
+    title.Font = SD.Font("Segoe UI", 13, SD.FontStyle.Bold)
+    text(form, "Sheet: {}    |    Selected viewports: {}".format(
+        sheet.SheetNumber, count), 22, 46, 380, muted=True)
+
+    text(form, "Arrangement", 22, 82, 140)
+    layout_box = combo(80, ["Horizontal", "Vertical", "Matrix"])
+    text(form, "Sort order", 22, 118, 140)
+    sort_box = combo(116, ["Detail Number (ascending)", "Detail Number (descending)",
+                           "View Name (A-Z)", "View Name (Z-A)",
+                           "Current Position (auto)"])
+
+    anchor_panel = WF.GroupBox()
+    anchor_panel.Text = "Title position"
+    anchor_panel.Location = SD.Point(20, 448)
+    anchor_panel.Size = SD.Size(382, 140)
+    form.Controls.Add(anchor_panel)
+    anchors = []
+    for symbol, name, x, y in (
+            (u"\u2196", "Top Left", 62, 24), (u"\u2191", "Top Center", 162, 24),
+            (u"\u2197", "Top Right", 262, 24), (u"\u2190", "Middle Left", 62, 62),
+            (u"\u2192", "Middle Right", 262, 62), (u"\u2199", "Bottom Left", 62, 100),
+            (u"\u2193", "Bottom Center", 162, 100), (u"\u2198", "Bottom Right", 262, 100)):
+        radio = WF.RadioButton()
+        radio.Text = symbol
+        radio.Tag = name
+        radio.Location = SD.Point(x, y)
+        radio.Size = SD.Size(64, 32)
+        radio.Font = SD.Font("Segoe UI Symbol", 13)
+        radio.Checked = name == "Bottom Center"
+        anchor_panel.Controls.Add(radio)
+        anchors.append(radio)
+    middle = text(anchor_panel, "VIEW", 162, 66, 64, 24)
+    middle.TextAlign = SD.ContentAlignment.MiddleCenter
+
+    text(form, "Preview", 424, 14, 200)
+    preview = WF.PictureBox()
+    preview.Location = SD.Point(424, 40)
+    preview.Size = SD.Size(596, 548)
+    form.Controls.Add(preview)
+    warning = text(form, "", 424, 596, 340, 40, muted=True)
+
+    controls = {}
+
+    def current():
+        layout = str(layout_box.SelectedItem)
+        anchor = [str(r.Tag) for r in anchors if r.Checked]
+        return {
+            "layout": layout,
+            "sort": str(sort_box.SelectedItem),
+            "anchor": anchor[0] if anchor else "Bottom Center",
+            "h_gap": controls["h_gap"].value,
+            "v_gap": controls["v_gap"].value,
+            "title_gap": controls["title_gap"].value,
+            "columns": controls["columns"].value,
+        }
+
+    def arrange(settings):
+        columns_now = settings["columns"]
+        if settings["layout"] == "Matrix" and settings["sort"] == "Current Position (auto)":
+            ordered = qol_layout.order_rows_by_position(items, columns_now)
+        else:
+            ordered = sort_viewports(items, settings["sort"], settings["layout"])
+        centres = qol_layout.plan(
+            ordered, settings["layout"], settings["h_gap"] / 304.8,
+            settings["v_gap"] / 304.8, columns_now)
+        return ordered, centres
+
+    def refresh(sender=None, args=None):
+        if len(controls) < 5:
+            return
+        layout = str(layout_box.SelectedItem)
+        controls["h_gap"].set_enabled(layout != "Vertical")
+        controls["v_gap"].set_enabled(layout != "Horizontal")
+        controls["columns"].set_enabled(layout == "Matrix")
+        controls["rows"].set_enabled(layout == "Matrix")
+        preview.Invalidate()
+
+    def columns_changed():
+        _, rows = qol_layout.matrix_shape(count, columns=controls["columns"].value)
+        controls["rows"].set(rows, notify=False)
+        refresh()
+
+    def rows_changed():
+        # several row counts can give the same columns; keep the two consistent
+        new_columns, rows = qol_layout.matrix_shape(count, rows=controls["rows"].value)
+        controls["columns"].set(new_columns, notify=False)
+        _, rows = qol_layout.matrix_shape(count, columns=new_columns)
+        controls["rows"].set(rows, notify=False)
+        refresh()
+
+    def slider(key, caption, y, minimum, maximum, step, value, suffix, changed):
+        text(form, caption, 22, y + 3, 140)
+        controls[key] = qol_ui.Slider(form, 170, y, 236, minimum, maximum, step,
+                                      value, suffix, changed)
+
+    slider("h_gap", "Horizontal gap", 166, 0, 100, 5, 30, " mm", refresh)
+    slider("v_gap", "Vertical gap", 202, 0, 100, 5, 30, " mm", refresh)
+    slider("title_gap", "View to title gap", 238, 0, 30, 1, 5, " mm", refresh)
+    text(form, "Matrix size", 22, 290, 200)
+    slider("columns", "Columns", 318, 1, count, 1, columns, "", columns_changed)
+    slider("rows", "Rows", 354, 1, count, 1,
+           qol_layout.matrix_shape(count, columns=columns)[1], "", rows_changed)
+    text(form, "Matrix fills left to right, then top to bottom, in the sort order.",
+         22, 392, 380, 40, muted=True)
+
+    def paint(sender, e):
+        g = e.Graphics
+        g.Clear(qol_ui.color("field"))
+        g.SmoothingMode = SD.Drawing2D.SmoothingMode.AntiAlias
+        settings = current()
+        ordered, centres = arrange(settings)
+
+        shapes = []
+        for item, (x, y) in zip(ordered, centres):
+            box = {"left": x - item["width"] / 2.0, "right": x + item["width"] / 2.0,
+                   "bottom": y - item["height"] / 2.0, "top": y + item["height"] / 2.0}
+            label = item["label"]
+            tag = None
+            if label is not None:
+                left, bottom = calculate_title_target(
+                    box, label, settings["anchor"], settings["title_gap"] / 304.8)
+                tag = {"left": left, "right": left + label["width"],
+                       "bottom": bottom, "top": bottom + label["height"]}
+            shapes.append((item, box, tag))
+
+        outline = sheet.Outline
+        paper = {"left": outline.Min.U, "right": outline.Max.U,
+                 "bottom": outline.Min.V, "top": outline.Max.V}
+        everything = [paper] + [s[1] for s in shapes] + [s[2] for s in shapes if s[2]]
+        low_x = min(b["left"] for b in everything)
+        high_x = max(b["right"] for b in everything)
+        low_y = min(b["bottom"] for b in everything)
+        high_y = max(b["top"] for b in everything)
+        scale = min((preview.Width - 24) / max(high_x - low_x, 1e-6),
+                    (preview.Height - 24) / max(high_y - low_y, 1e-6))
+        shift_x = (preview.Width - (high_x - low_x) * scale) / 2.0
+        shift_y = (preview.Height - (high_y - low_y) * scale) / 2.0
+
+        def rect(b):
+            return SD.Rectangle(
+                int(shift_x + (b["left"] - low_x) * scale),
+                int(shift_y + (high_y - b["top"]) * scale),
+                max(2, int((b["right"] - b["left"]) * scale)),
+                max(2, int((b["top"] - b["bottom"]) * scale)))
+
+        g.DrawRectangle(SD.Pen(qol_ui.color("muted"), 1.0), rect(paper))
+        centred = SD.StringFormat()
+        centred.Alignment = SD.StringAlignment.Center
+        centred.LineAlignment = SD.StringAlignment.Center
+        centred.Trimming = SD.StringTrimming.EllipsisCharacter
+        for number, (item, box, tag) in enumerate(shapes, 1):
+            area = rect(box)
+            g.FillRectangle(SD.SolidBrush(qol_ui.blend((90, 160, 210), 0.30)), area)
+            g.DrawRectangle(SD.Pen(qol_ui.color("accent"), 1.5), area)
+            g.DrawString(u"{}. {}".format(number, item["view_name"]), qol_ui.font(8.0),
+                         SD.SolidBrush(qol_ui.color("text")),
+                         SD.RectangleF(area.X, area.Y, area.Width, area.Height), centred)
+            if tag is not None:
+                g.FillRectangle(SD.SolidBrush(qol_ui.color("muted")), rect(tag))
+
+        outside = [s for s in shapes if s[1]["left"] < paper["left"]
+                   or s[1]["right"] > paper["right"] or s[1]["bottom"] < paper["bottom"]
+                   or s[1]["top"] > paper["top"]]
+        message = ("{} view(s) would extend past the sheet edge.".format(len(outside))
+                   if outside else "Grey bars show where the view titles will be.")
+        if warning.Text != message:
+            warning.Text = message
+
+    preview.Paint += paint
+    layout_box.SelectedIndexChanged += refresh
+    sort_box.SelectedIndexChanged += refresh
+    for radio in anchors:
+        radio.CheckedChanged += refresh
+
+    def button(caption, x, dialog_result):
+        item = WF.Button()
+        item.Text = caption
+        item.Location = SD.Point(x, 604)
+        item.Size = SD.Size(110, 34)
+        item.DialogResult = dialog_result
+        form.Controls.Add(item)
+        return item
+
+    form.CancelButton = button("Cancel", 792, WF.DialogResult.Cancel)
+    form.AcceptButton = button("Apply", 910, WF.DialogResult.OK)
+
+    qol_ui.style_form(form)
+    refresh()
+
+    if form.ShowDialog() != WF.DialogResult.OK:
+        return None
+    result = current()
+    ordered, centres = arrange(result)
+    return result, ordered, centres
+
+
 def main():
     if uidoc is None or doc is None:
         return
@@ -428,6 +657,9 @@ def main():
                 "view_name": get_view_name(viewport),
                 "detail_number": get_detail_number(viewport),
                 "center": center,
+                "x": float(center.X),
+                "y": float(center.Y),
+                "label": get_viewport_label(viewport),
                 "box": box,
                 "width": box["right"] - box["left"],
                 "height": box["top"] - box["bottom"]
@@ -444,528 +676,16 @@ def main():
         TaskDialog.Show("H&V View Align", message)
         return
 
-    state = {
-
-        "applied": False,
-
-        "layout": "Horizontal",
-
-        "view_gap": 10.0,
-
-        "title_gap": 5.0,
-
-        "sort": "Detail Number (ascending)",
-
-        "anchor": "Bottom Center"
-
-    }
-
-
-    form = WF.Form()
-
-    form.Text = (
-        "Viewport Aligner - " +
-        active_view.SheetNumber
-    )
-
-    form.Size = SD.Size(700, 480)
-
-    form.MinimumSize = SD.Size(700, 480)
-
-    form.MaximumSize = SD.Size(700, 480)
-
-    form.StartPosition = (
-        WF.FormStartPosition.CenterScreen
-    )
-
-    form.FormBorderStyle = (
-        WF.FormBorderStyle.FixedDialog
-    )
-
-    form.MaximizeBox = False
-
-    form.MinimizeBox = False
-
-    form.TopMost = True
-
-
-    # ------------------------------------------------
-    # TITLE
-    # ------------------------------------------------
-
-    title = WF.Label()
-
-    title.Text = "Viewport Aligner"
-
-    title.Font = SD.Font(
-        "Segoe UI",
-        13,
-        SD.FontStyle.Bold
-    )
-
-    title.Location = SD.Point(20, 16)
-
-    title.Size = SD.Size(620, 30)
-
-    form.Controls.Add(title)
-
-
-    # ------------------------------------------------
-    # SHEET INFO
-    # ------------------------------------------------
-
-    info = WF.Label()
-
-    info.Text = (
-        "Sheet: {}    |    Selected viewports: {}".format(
-            active_view.SheetNumber,
-            len(viewport_data)
-        )
-    )
-
-    info.Location = SD.Point(22, 53)
-
-    info.Size = SD.Size(620, 23)
-
-    info.ForeColor = SD.Color.DimGray
-
-    form.Controls.Add(info)
-
-
-    # ------------------------------------------------
-    # LAYOUT DIRECTION
-    # ------------------------------------------------
-
-    layout_label = WF.Label()
-
-    layout_label.Text = "Arrangement:"
-
-    layout_label.Location = SD.Point(22, 100)
-
-    layout_label.Size = SD.Size(145, 25)
-
-    form.Controls.Add(layout_label)
-
-
-    layout_box = WF.ComboBox()
-
-    layout_box.Location = SD.Point(175, 98)
-
-    layout_box.Size = SD.Size(185, 25)
-
-    layout_box.DropDownStyle = WF.ComboBoxStyle.DropDownList
-
-    layout_options = ["Horizontal (left to right)", "Vertical (top to bottom)"]
-
-    for option in layout_options:
-
-        layout_box.Items.Add(option)
-
-    layout_box.SelectedIndex = 0
-
-    form.Controls.Add(layout_box)
-
-
-    # ------------------------------------------------
-    # VIEW GAP
-    # ------------------------------------------------
-
-    view_gap_label = WF.Label()
-
-    view_gap_label.Text = "Gap between views:"
-
-    view_gap_label.Location = SD.Point(22, 135)
-
-    view_gap_label.Size = SD.Size(145, 25)
-
-    form.Controls.Add(view_gap_label)
-
-
-    view_gap_box = WF.TextBox()
-
-    view_gap_box.Text = "10"
-
-    view_gap_box.Location = SD.Point(175, 133)
-
-    view_gap_box.Size = SD.Size(100, 25)
-
-    form.Controls.Add(view_gap_box)
-
-
-    view_gap_units = WF.Label()
-
-    view_gap_units.Text = "mm"
-
-    view_gap_units.Location = SD.Point(283, 135)
-
-    view_gap_units.Size = SD.Size(40, 25)
-
-    form.Controls.Add(view_gap_units)
-
-
-    # ------------------------------------------------
-    # SORTING
-    # ------------------------------------------------
-
-    sort_label = WF.Label()
-
-    sort_label.Text = "Sort order:"
-
-    sort_label.Location = SD.Point(22, 180)
-
-    sort_label.Size = SD.Size(145, 25)
-
-    form.Controls.Add(sort_label)
-
-
-    sort_box = WF.ComboBox()
-
-    sort_box.Location = SD.Point(175, 178)
-
-    sort_box.Size = SD.Size(185, 25)
-
-    sort_box.DropDownStyle = (
-        WF.ComboBoxStyle.DropDownList
-    )
-
-    sort_options = [
-
-        "Detail Number (ascending)",
-
-        "Detail Number (descending)",
-
-        "View Name (A-Z)",
-
-        "View Name (Z-A)",
-
-        "Current Position (auto)"
-
-    ]
-
-    for option in sort_options:
-
-        sort_box.Items.Add(option)
-
-    sort_box.SelectedIndex = 0
-
-    form.Controls.Add(sort_box)
-
-
-    # ------------------------------------------------
-    # TITLE GAP
-    # ------------------------------------------------
-
-    title_gap_label = WF.Label()
-
-    title_gap_label.Text = "Gap between view and title:"
-
-    title_gap_label.Location = SD.Point(22, 225)
-
-    title_gap_label.Size = SD.Size(150, 25)
-
-    form.Controls.Add(title_gap_label)
-
-
-    title_gap_box = WF.TextBox()
-
-    title_gap_box.Text = "5"
-
-    title_gap_box.Location = SD.Point(175, 223)
-
-    title_gap_box.Size = SD.Size(100, 25)
-
-    form.Controls.Add(title_gap_box)
-
-
-    title_gap_units = WF.Label()
-
-    title_gap_units.Text = "mm"
-
-    title_gap_units.Location = SD.Point(283, 225)
-
-    title_gap_units.Size = SD.Size(40, 25)
-
-    form.Controls.Add(title_gap_units)
-
-
-    # =================================================
-    # TITLE POSITION SELECTOR
-    # =================================================
-
-    anchor_panel = WF.GroupBox()
-
-    anchor_panel.Text = "Title Position"
-
-    anchor_panel.Location = SD.Point(390, 85)
-
-    anchor_panel.Size = SD.Size(270, 230)
-
-    form.Controls.Add(anchor_panel)
-
-
-    anchor_buttons = []
-
-
-    def add_anchor(text, name, x, y):
-
-        radio = WF.RadioButton()
-
-        radio.Text = text
-
-        radio.Tag = name
-
-        radio.Location = SD.Point(x, y)
-
-        radio.Size = SD.Size(68, 34)
-
-        radio.Font = SD.Font(
-            "Segoe UI Symbol",
-            13
-        )
-
-        radio.TextAlign = (
-            SD.ContentAlignment.MiddleCenter
-        )
-
-        radio.Checked = (
-            name == "Bottom Center"
-        )
-
-        anchor_panel.Controls.Add(radio)
-
-        anchor_buttons.append(radio)
-
-
-    # Top row
-    add_anchor("↖", "Top Left", 12, 35)
-
-    add_anchor("↑", "Top Center", 96, 35)
-
-    add_anchor("↗", "Top Right", 180, 35)
-
-    # Middle row
-    add_anchor("←", "Middle Left", 12, 91)
-
-    add_anchor("→", "Middle Right", 180, 91)
-
-    # Bottom row
-    add_anchor("↙", "Bottom Left", 12, 147)
-
-    add_anchor("↓", "Bottom Center", 96, 147)
-
-    add_anchor("↘", "Bottom Right", 180, 147)
-
-
-    # Center preview
-    center_preview = WF.Label()
-
-    center_preview.Text = "VIEW"
-
-    center_preview.Location = SD.Point(96, 91)
-
-    center_preview.Size = SD.Size(68, 34)
-
-    center_preview.BorderStyle = (
-        WF.BorderStyle.FixedSingle
-    )
-
-    center_preview.Font = SD.Font(
-        "Segoe UI",
-        9,
-        SD.FontStyle.Bold
-    )
-
-    center_preview.TextAlign = (
-        SD.ContentAlignment.MiddleCenter
-    )
-
-    anchor_panel.Controls.Add(center_preview)
-
-
-    # ------------------------------------------------
-    # DIRECTION INFO
-    # ------------------------------------------------
-
-    direction_info = WF.Label()
-
-    direction_info.Text = (
-        "First sorted view on LEFT / TOP, depending on arrangement. "
-        "All titles use the same anchor."
-    )
-
-    direction_info.Location = SD.Point(22, 280)
-
-    direction_info.Size = SD.Size(350, 40)
-
-    direction_info.ForeColor = SD.Color.DimGray
-
-    form.Controls.Add(direction_info)
-
-
-    # ------------------------------------------------
-    # CANCEL
-    # ------------------------------------------------
-
-    cancel_button = WF.Button()
-
-    cancel_button.Text = "Cancel"
-
-    cancel_button.Location = SD.Point(465, 390)
-
-    cancel_button.Size = SD.Size(90, 32)
-
-
-    def on_cancel(sender, args):
-
-        state["applied"] = False
-
-        form.Close()
-
-
-    cancel_button.Click += on_cancel
-
-    form.Controls.Add(cancel_button)
-
-
-    # ------------------------------------------------
-    # APPLY
-    # ------------------------------------------------
-
-    apply_button = WF.Button()
-
-    apply_button.Text = "Apply"
-
-    apply_button.Location = SD.Point(565, 390)
-
-    apply_button.Size = SD.Size(95, 32)
-
-
-    def on_apply(sender, args):
-
-        try:
-
-            selected_layout = str(layout_box.SelectedItem)
-
-            state["layout"] = (
-                "Vertical" if selected_layout.startswith("Vertical")
-                else "Horizontal"
-            )
-
-            state["view_gap"] = parse_mm(
-                view_gap_box.Text
-            )
-
-            state["title_gap"] = parse_mm(
-                title_gap_box.Text
-            )
-
-            state["sort"] = str(
-                sort_box.SelectedItem
-            )
-
-            selected_anchor = None
-
-            for radio in anchor_buttons:
-
-                if radio.Checked:
-
-                    selected_anchor = str(radio.Tag)
-
-                    break
-
-            if selected_anchor is None:
-
-                raise ValueError(
-                    "Select a title position."
-                )
-
-            state["anchor"] = selected_anchor
-
-            state["applied"] = True
-
-            form.Close()
-
-        except Exception as ex:
-
-            WF.MessageBox.Show(
-                str(ex),
-                "Invalid Settings",
-                WF.MessageBoxButtons.OK,
-                WF.MessageBoxIcon.Warning
-            )
-
-
-    apply_button.Click += on_apply
-
-    form.Controls.Add(apply_button)
-
-    form.AcceptButton = apply_button
-
-    form.CancelButton = cancel_button
-
-
-    # =================================================
-    # DISPLAY POPUP
-    # =================================================
-
-    form.ShowDialog()
-
-
-
-    if not state["applied"]:
+    answer = ask_settings(active_view, viewport_data)
+    if answer is None:
         return
-
-    sorted_data = sort_viewports(
-        viewport_data,
-        state["sort"],
-        state["layout"]
-    )
-
-    view_gap_ft = state["view_gap"] / 304.8
+    state, ordered, centres = answer
     title_gap_ft = state["title_gap"] / 304.8
 
-    # Calculate target viewport positions.
-    planned_positions = []
-
-    if state["layout"] == "Horizontal":
-        # Place first sorted viewport at the LEFT, then progress right.
-        common_y = sum(x["center"].Y for x in sorted_data) / float(len(sorted_data))
-        current_left = min(x["box"]["left"] for x in sorted_data)
-
-        for item_data in sorted_data:
-            width = item_data["width"]
-            target_x = current_left + width / 2.0
-            target_y = common_y
-            target_z = item_data["center"].Z
-
-            planned_positions.append({
-                "data": item_data,
-                "x": target_x,
-                "y": target_y,
-                "z": target_z
-            })
-
-            current_left += width + view_gap_ft
-
-    else:
-        # Place first sorted viewport at the TOP, then progress down.
-        common_x = sum(x["center"].X for x in sorted_data) / float(len(sorted_data))
-        current_top = max(x["box"]["top"] for x in sorted_data)
-
-        for item_data in sorted_data:
-            height = item_data["height"]
-            target_x = common_x
-            target_y = current_top - height / 2.0
-            target_z = item_data["center"].Z
-
-            planned_positions.append({
-                "data": item_data,
-                "x": target_x,
-                "y": target_y,
-                "z": target_z
-            })
-
-            current_top -= height + view_gap_ft
+    planned_positions = [
+        {"data": data, "x": x, "y": y, "z": data["center"].Z}
+        for data, (x, y) in zip(ordered, centres)
+    ]
 
     # Run viewport and title alignment in one Revit transaction.
     move_success = 0

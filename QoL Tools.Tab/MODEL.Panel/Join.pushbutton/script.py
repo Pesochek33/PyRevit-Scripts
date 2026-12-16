@@ -7,7 +7,7 @@ other and share the same material. Works on elements inside model groups
 (nested groups are expanded) as well as on ungrouped elements.
 
 Filters (combine freely): whole project or current selection, only elements
-visible in the active view, chosen worksets, chosen group types.
+visible in the active view, chosen worksets.
 
 Notes
   - Revit applies a join made inside a group to THAT group instance only.
@@ -21,7 +21,15 @@ __author__ = ""
 
 import sys
 import traceback
+import os
 import uuid
+
+# shared QoL Tools look (lib folder next to the .tab folder)
+_qol_root = os.path.dirname(os.path.abspath(__file__))
+while not os.path.isdir(os.path.join(_qol_root, "lib")) and os.path.dirname(_qol_root) != _qol_root:
+    _qol_root = os.path.dirname(_qol_root)
+sys.path.insert(0, os.path.join(_qol_root, "lib"))
+import qol_ui
 
 import clr
 clr.AddReference("RevitAPI")
@@ -62,15 +70,7 @@ doc = uidoc.Document
 
 
 def alert(message, title=APP_TITLE, exit_after=False):
-    shown = False
-    if forms is not None:
-        try:
-            forms.alert(message, title=title)
-            shown = True
-        except Exception:
-            shown = False
-    if not shown:
-        MessageBox.Show(message, title, MessageBoxButtons.OK, MessageBoxIcon.Information)
+    qol_ui.message(message, title)
     if exit_after:
         sys.exit()
 
@@ -114,30 +114,7 @@ def load_worksets():
     return result
 
 
-def load_groups():
-    """(group instance id -> (type name, parent group id), {type name: count})."""
-    info = {}
-    counts = {}
-    try:
-        model_group_cat = int(BuiltInCategory.OST_IWEModelGroups)
-        for g in FilteredElementCollector(doc).OfClass(Group).WhereElementIsNotElementType():
-            try:
-                if g.Category is not None and idv(g.Category.Id) != model_group_cat:
-                    continue  # detail groups
-                name = str(g.GroupType.Name)
-                parent = idv(g.GroupId) if valid_id(g.GroupId) else -1
-                info[idv(g.Id)] = (name, parent)
-                counts[name] = counts.get(name, 0) + 1
-            except Exception:
-                pass
-    except Exception:
-        pass
-    return info, counts
-
-
 workset_list = load_worksets()
-group_info, group_counts = load_groups()
-group_names = sorted(group_counts.keys(), key=lambda n: n.lower())
 
 
 # ---------------------------------------------------------------------
@@ -194,7 +171,7 @@ def ask_options():
     r_primary = radio(g3, "Core (structural layer) materials are the same", 24, True)
     r_any = radio(g3, "Any shared material (includes finish layers)", 49)
     lbl = Label()
-    lbl.Text = "Only materials whose name contains (blank = all):"
+    lbl.Text = "Material name contains (blank = all):"
     lbl.Location = Point(14, 78)
     lbl.Size = Size(270, 20)
     g3.Controls.Add(lbl)
@@ -205,13 +182,13 @@ def ask_options():
 
     g4 = group("4. Safety", 14, 366, 480, 92)
     c_cross = check(g4, "Also try joins between DIFFERENT groups / group and non-group", 24, True)
-    c_preview = check(g4, "Preview only (no changes; lists the pairs that would be attempted)", 49, True)
+    c_preview = check(g4, "Preview only (no changes; lists the pairs that would be attempted)", 49, False)
 
     # ---- right column
-    g5 = group("Worksets  (tick to limit; none ticked = all worksets)", 510, 12, 496, 200)
+    g5 = group("Worksets  (tick to limit; none ticked = all worksets)", 510, 12, 496, 446)
     ws_list = CheckedListBox()
     ws_list.Location = Point(14, 24)
-    ws_list.Size = Size(468, 164)
+    ws_list.Size = Size(468, 410)
     ws_list.CheckOnClick = True
     g5.Controls.Add(ws_list)
     if workset_list:
@@ -220,26 +197,6 @@ def ask_options():
     else:
         ws_list.Items.Add("(project is not workshared)")
         ws_list.Enabled = False
-
-    g6 = group("Group types  (tick to limit; none ticked = no group filter)", 510, 220, 496, 238)
-    grp_list = CheckedListBox()
-    grp_list.Location = Point(14, 24)
-    grp_list.Size = Size(468, 160)
-    grp_list.CheckOnClick = True
-    g6.Controls.Add(grp_list)
-    if group_names:
-        for gname in group_names:
-            grp_list.Items.Add("{}   [{} instance(s)]".format(gname, group_counts[gname]))
-    else:
-        grp_list.Items.Add("(no model groups in the project)")
-        grp_list.Enabled = False
-    c_partners = check(g6, "Also allow partners OUTSIDE the ticked groups", 192, False)
-    note = Label()
-    note.Text = "Off: both elements of a pair must be in the ticked groups."
-    note.Location = Point(36, 214)
-    note.Size = Size(440, 18)
-    note.ForeColor = Color.DimGray
-    g6.Controls.Add(note)
 
     ok = Button()
     ok.Text = "Run"
@@ -256,6 +213,7 @@ def ask_options():
     form.AcceptButton = ok
     form.CancelButton = cancel
 
+    qol_ui.style_form(form)
     if form.ShowDialog() != DialogResult.OK:
         return None
 
@@ -263,10 +221,6 @@ def ask_options():
     if workset_list:
         for i in ws_list.CheckedIndices:
             chosen_worksets.add(workset_list[int(i)][0])
-    chosen_groups = set()
-    if group_names:
-        for i in grp_list.CheckedIndices:
-            chosen_groups.add(group_names[int(i)])
     return {
         "scope": "selection" if r_sel.Checked else "project",
         "view_only": c_view.Checked,
@@ -276,8 +230,6 @@ def ask_options():
         "cross": c_cross.Checked,
         "preview": c_preview.Checked,
         "worksets": chosen_worksets,
-        "group_types": chosen_groups,
-        "partners": c_partners.Checked,
     }
 
 
@@ -373,20 +325,6 @@ def apply_filters(walls, floors):
     return walls, floors
 
 
-def in_chosen_group(element):
-    """True if the element sits in an instance of a ticked group type
-    (nested groups: any ancestor counts)."""
-    gid = group_id(element)
-    guard = 0
-    while gid != -1 and guard < 20:
-        name, parent = group_info.get(gid, (None, -1))
-        if name in opts["group_types"]:
-            return True
-        gid = parent
-        guard += 1
-    return False
-
-
 def wall_materials(wall):
     try:
         if wall.WallType.Kind != WallKind.Basic:
@@ -431,7 +369,6 @@ def build_items(walls, floors):
             "lo": (box.Min.X, box.Min.Y, box.Min.Z),
             "hi": (box.Max.X, box.Max.Y, box.Max.Z),
             "primary": primary, "mats": all_ids, "gid": group_id(element),
-            "focus": (in_chosen_group(element) if opts["group_types"] else True),
         })
 
     if opts["ww"] or opts["wf"]:
@@ -499,15 +436,6 @@ def pair_allowed(a, b):
     return False
 
 
-def focus_ok(a, b):
-    """Group-type filter: both in the ticked groups (or one, if partners allowed)."""
-    if not opts["group_types"]:
-        return True
-    if opts["partners"]:
-        return a["focus"] or b["focus"]
-    return a["focus"] and b["focus"]
-
-
 def group_rule_ok(a, b):
     if opts["cross"]:
         return True
@@ -523,7 +451,7 @@ items = build_items(walls, floors)
 
 stats = {"walls": len([i for i in items if i["kind"] == "W"]),
          "floors": len([i for i in items if i["kind"] == "F"]),
-         "touching": 0, "pair_type": 0, "focus": 0, "material": 0, "group": 0,
+         "touching": 0, "pair_type": 0, "material": 0, "group": 0,
          "already": 0, "to_join": 0, "joined": 0}
 to_join = []   # (a, b, material_name)
 
@@ -531,9 +459,6 @@ for a, b in candidate_pairs(items):
     stats["touching"] += 1
     if not pair_allowed(a, b):
         stats["pair_type"] += 1
-        continue
-    if not focus_ok(a, b):
-        stats["focus"] += 1
         continue
     material_id = shared_material(a, b)
     if material_id is None:
@@ -643,17 +568,13 @@ if opts["view_only"]:
     filters.append("active view only")
 if opts["worksets"]:
     filters.append("{} workset(s)".format(len(opts["worksets"])))
-if opts["group_types"]:
-    filters.append("groups: " + ", ".join(sorted(opts["group_types"])))
-    if opts["partners"]:
-        filters.append("partners outside groups allowed")
 lines.append("**Scope:** {}  |  **Filters:** {}  |  **Walls:** {}  |  **Floors:** {}".format(
     "selection" if opts["scope"] == "selection" else "entire project",
     "; ".join(filters) if filters else "none", stats["walls"], stats["floors"]))
 lines.append("**Touching pairs found:** {}  |  **Other pair type:** {}  |  **Different material:** {}  |  "
-             "**Outside group filter:** {}  |  **Blocked by group rule:** {}  |  **Already joined:** {}".format(
+             "**Blocked by group rule:** {}  |  **Already joined:** {}".format(
                  stats["touching"], stats["pair_type"], stats["material"],
-                 stats["focus"], stats["group"], stats["already"]))
+                 stats["group"], stats["already"]))
 if opts["preview"]:
     lines.append("**Pairs that would be attempted:** {}".format(stats["to_join"]))
     lines.append("Run again with 'Preview only' unticked to apply.")

@@ -11,6 +11,8 @@ import clr
 import time
 import uuid
 
+import qol_ui
+
 clr.AddReference("RevitAPI")
 clr.AddReference("RevitAPIUI")
 clr.AddReference("System.Windows.Forms")
@@ -342,7 +344,6 @@ def build_popup(mode, floor_types, initial_type_index, selected_room_count,
     )
     status_label.Location = Point(20, status_y)
     status_label.Size = Size(430, 34)
-    status_label.ForeColor = Color.Black
     form.Controls.Add(status_label)
 
     create_button = Button()
@@ -372,26 +373,26 @@ def build_popup(mode, floor_types, initial_type_index, selected_room_count,
                 parse_length_input(_popup_doc, offset_box.Text)
                 valid_offset = True
                 offset_hint.Text = "Valid length. Unitless values use project units."
-                offset_hint.ForeColor = Color.DarkGreen
+                offset_hint.ForeColor = qol_ui.color("good")
             except Exception:
                 offset_hint.Text = "Enter a valid length (e.g. 25, -1 cm, 20 mm)."
-                offset_hint.ForeColor = Color.Firebrick
+                offset_hint.ForeColor = qol_ui.color("bad")
         else:
             if valid_type:
                 offset_internal, error = get_type_offset_internal(floor_types[index])
                 if error:
                     offset_label.Text = "Offset: {}".format(error)
-                    offset_label.ForeColor = Color.Firebrick
+                    offset_label.ForeColor = qol_ui.color("bad")
                 else:
                     offset_cm = DB.UnitUtils.ConvertFromInternalUnits(
                         offset_internal, OFFSET_DISPLAY_UNIT
                     )
                     offset_label.Text = "Offset from Level: {:+.2f} cm".format(offset_cm)
-                    offset_label.ForeColor = Color.DarkGreen
+                    offset_label.ForeColor = qol_ui.color("good")
                     valid_offset = True
             else:
                 offset_label.Text = "No floor types found in this project."
-                offset_label.ForeColor = Color.Firebrick
+                offset_label.ForeColor = qol_ui.color("bad")
 
         create_button.Enabled = valid_type and valid_offset and selected_room_count > 0
 
@@ -435,6 +436,7 @@ def build_popup(mode, floor_types, initial_type_index, selected_room_count,
     if manual_mode:
         form.AcceptButton = create_button
 
+    qol_ui.style_form(form)
     refresh_state()
     return form, state
 

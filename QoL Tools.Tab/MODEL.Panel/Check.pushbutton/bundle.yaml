@@ -1,5 +1,9 @@
 title: Check Dist
-tooltip: Checks non whole distances.
+tooltip: |
+  Checks non whole distances.
+
+  Shift-Click:
+  Remove the highlight from the active view.
 
 engine:
   automate: false

@@ -20,6 +20,16 @@ import clr
 
 clr.AddReference("RevitAPI")
 clr.AddReference("RevitAPIUI")
+import os
+import sys
+
+# shared QoL Tools look (lib folder next to the .tab folder)
+_qol_root = os.path.dirname(os.path.abspath(__file__))
+while not os.path.isdir(os.path.join(_qol_root, "lib")) and os.path.dirname(_qol_root) != _qol_root:
+    _qol_root = os.path.dirname(_qol_root)
+sys.path.insert(0, os.path.join(_qol_root, "lib"))
+import qol_ui
+
 clr.AddReference("System.Windows.Forms")
 clr.AddReference("System.Drawing")
 
@@ -142,7 +152,7 @@ def get_shown_ids(group, active_view):
 
 
 def show_error(title, message):
-    TaskDialog.Show(title, message)
+    qol_ui.message(message, title)
 
 
 # -----------------------------------------------------------------------------
@@ -454,6 +464,7 @@ def refresh_list(sender=None, args=None):
                 item_y += 27
 
             list_panel.Controls.Add(section)
+            qol_ui.style_tree(section)
             y += section.Height + 9
 
         counter_label.Text = "{} of {} detail groups".format(visible_count, len(all_choices))
@@ -541,6 +552,7 @@ form.CancelButton = cancel_button
 
 # Initial list and modal dialog
 refresh_list()
+qol_ui.style_form(form)
 form.ShowDialog()
 
 

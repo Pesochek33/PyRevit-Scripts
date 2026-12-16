@@ -45,17 +45,10 @@ from Autodesk.Revit.DB import (
 )
 from System.Windows.Forms import (
     Form, Label, TextBox, Button, GroupBox, CheckBox, RadioButton, CheckedListBox,
-    MessageBox, MessageBoxButtons, MessageBoxIcon, DialogResult,
+    DialogResult,
     FormStartPosition, FormBorderStyle
 )
 from System.Drawing import Point, Size, Font, FontStyle, Color
-
-# pyrevit.forms is used when this pyRevit build supports it under CPython;
-# otherwise the script falls back to standard Windows message boxes.
-try:
-    from pyrevit import forms
-except Exception:
-    forms = None
 
 # pyRevit output window (when this pyRevit build supports it under CPython)
 try:

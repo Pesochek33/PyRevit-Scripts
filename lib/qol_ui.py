@@ -12,6 +12,7 @@ clr.AddReference("System.Windows.Forms")
 clr.AddReference("System.Drawing")
 
 import System.Drawing as SD
+import System.Drawing.Drawing2D as SDD2
 import System.Windows.Forms as WF
 import System.Drawing.Text as SDT
 
@@ -209,7 +210,7 @@ def _round_button(button, radius=6):
         width = max(1, int(button.Width))
         height = max(1, int(button.Height))
         radius = max(2, min(int(radius), int(height / 2), int(width / 2)))
-        path = SD.Drawing2D.GraphicsPath()
+        path = SDD2.GraphicsPath()
         diameter = radius * 2
         path.AddArc(0, 0, diameter, diameter, 180, 90)
         path.AddArc(width - diameter - 1, 0, diameter, diameter, 270, 90)

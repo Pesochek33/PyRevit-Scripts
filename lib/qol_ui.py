@@ -315,6 +315,32 @@ def style_button(button, role=None):
 
 
 _PANEL_BORDER_HOOKS = set()
+_GROUPBOX_BORDER_HOOKS = set()
+
+
+def _draw_groupbox_border(sender, event):
+    pen = SD.Pen(color("border"), 1.0)
+    try:
+        width = int(sender.ClientSize.Width)
+        height = int(sender.ClientSize.Height)
+        if width < 2 or height < 12:
+            return
+        try:
+            measured = WF.TextRenderer.MeasureText(str(sender.Text), sender.Font)
+            title_width = int(measured.Width) + 10
+        except Exception:
+            title_width = 80
+        title_start = 8
+        title_end = min(width - 8, title_start + title_width)
+        y = 7
+        graphics = event.Graphics
+        graphics.DrawLine(pen, 0, y, max(0, title_start - 4), y)
+        graphics.DrawLine(pen, title_end, y, width - 1, y)
+        graphics.DrawLine(pen, 0, y, 0, height - 1)
+        graphics.DrawLine(pen, width - 1, y, width - 1, height - 1)
+        graphics.DrawLine(pen, 0, height - 1, width - 1, height - 1)
+    finally:
+        pen.Dispose()
 
 
 def _draw_panel_border(sender, event):
@@ -360,6 +386,10 @@ def _style_one(control):
         control.BackColor = color("panel")
         control.ForeColor = color("text")
         control.FlatStyle = WF.FlatStyle.Flat
+        key = id(control)
+        if key not in _GROUPBOX_BORDER_HOOKS:
+            control.Paint += _draw_groupbox_border
+            _GROUPBOX_BORDER_HOOKS.add(key)
         return
 
     if isinstance(control, WF.Panel):

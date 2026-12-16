@@ -243,6 +243,12 @@ def style_button(button, role=None):
         button.NotifyDefault(False)
     except Exception:
         pass
+    # Prevent the native dotted focus cue from appearing as a bright outline.
+    # Enter remains supported by the form-level default-button handler.
+    try:
+        button.TabStop = False
+    except Exception:
+        pass
 
     if role == "approve":
         button.BackColor = color("approve")
@@ -488,7 +494,11 @@ def _remove_default_button_outline(form):
                 return
 
             active = sender.ActiveControl
+            # Let an explicitly focused button or a multiline editor handle
+            # Enter itself; otherwise invoke the form's intended Apply/Run.
             try:
+                if isinstance(active, WF.Button):
+                    return
                 if (isinstance(active, WF.TextBoxBase)
                         and active.Multiline and active.AcceptsReturn):
                     return
@@ -496,6 +506,7 @@ def _remove_default_button_outline(form):
                 pass
 
             try:
+                default_button.NotifyDefault(False)
                 if default_button.Enabled and default_button.Visible:
                     args.Handled = True
                     args.SuppressKeyPress = True

@@ -408,8 +408,11 @@ def _style_one(control):
     if isinstance(control, WF.Panel):
         _set_surface(control, "panel")
         try:
-            if control.BorderStyle != WF.BorderStyle.None:
-                control.BorderStyle = WF.BorderStyle.None
+            # "None" is a Python keyword, so access the .NET enum member
+            # through getattr rather than invalid dotted syntax.
+            no_border = getattr(WF.BorderStyle, "None")
+            if control.BorderStyle != no_border:
+                control.BorderStyle = no_border
                 key = id(control)
                 if key not in _PANEL_BORDER_HOOKS:
                     control.Paint += _draw_panel_border

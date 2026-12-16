@@ -13,7 +13,17 @@ in the active view. Shift-click the button to remove this tool's red overrides.
 __title__ = "Stair\nCheck"
 __author__ = ""
 
+import os
+import sys
 import uuid
+
+# Shared Graphite appearance for the pyRevit report window.
+_qol_root = os.path.dirname(os.path.abspath(__file__))
+while (not os.path.isdir(os.path.join(_qol_root, "lib"))
+       and os.path.dirname(_qol_root) != _qol_root):
+    _qol_root = os.path.dirname(_qol_root)
+sys.path.insert(0, os.path.join(_qol_root, "lib"))
+import qol_ui
 
 import clr
 clr.AddReference("RevitAPI")
@@ -53,6 +63,7 @@ uidoc = __revit__.ActiveUIDocument
 doc = uidoc.Document
 view = doc.ActiveView
 output = script.get_output()
+qol_ui.style_output(output)
 
 # ============================================================
 # HELPERS

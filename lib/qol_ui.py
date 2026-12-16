@@ -526,6 +526,82 @@ def confirm(text, title="QoL Tools"):
 
 
 # ---------------------------------------------------------------------
+# pyRevit HTML output styling
+# ---------------------------------------------------------------------
+def style_output(output):
+    """Apply the fixed Graphite palette to a pyRevit HTML report window."""
+    if output is None:
+        return False
+
+    css = """
+    :root {
+        color-scheme: dark !important;
+        background: #161616 !important;
+    }
+    html, body {
+        background: #161616 !important;
+        color: #F2F2F2 !important;
+    }
+    body, main, #main, #output, .output, .markdown-body,
+    .content, .container {
+        background-color: #161616 !important;
+        color: #F2F2F2 !important;
+    }
+    h1, h2, h3, h4, h5, h6, p, li, dt, dd, label,
+    .markdown-body, .markdown-body p, .markdown-body li {
+        color: #F2F2F2 !important;
+    }
+    a, a:visited {
+        color: #84B0E0 !important;
+    }
+    table {
+        background: #202020 !important;
+        color: #F2F2F2 !important;
+        border-collapse: collapse !important;
+        border: 1px solid #454545 !important;
+    }
+    thead, th {
+        background: #252525 !important;
+        color: #F2F2F2 !important;
+        border: 1px solid #454545 !important;
+    }
+    tr, td {
+        background: #202020 !important;
+        color: #F2F2F2 !important;
+        border: 1px solid #454545 !important;
+    }
+    pre, code, blockquote {
+        background: #2A2A2A !important;
+        color: #F2F2F2 !important;
+        border-color: #454545 !important;
+    }
+    hr {
+        border: 0 !important;
+        border-top: 1px solid #454545 !important;
+    }
+    input, select, textarea, button {
+        color: #F2F2F2 !important;
+        background: #2A2A2A !important;
+        border: 1px solid #454545 !important;
+    }
+    ::selection {
+        color: #161616 !important;
+        background: #6EA8FE !important;
+    }
+    """
+
+    try:
+        output.add_style(css)
+        return True
+    except Exception:
+        try:
+            output.inject_to_head("style", css)
+            return True
+        except Exception:
+            return False
+
+
+# ---------------------------------------------------------------------
 # Global settings dialog
 # ---------------------------------------------------------------------
 def show_settings():

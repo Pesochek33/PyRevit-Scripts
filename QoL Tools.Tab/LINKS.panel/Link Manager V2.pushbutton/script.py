@@ -63,6 +63,7 @@ except Exception:
 try:
     from pyrevit import script
     output = script.get_output()
+    qol_ui.style_output(output)
 except Exception:
     output = None
 

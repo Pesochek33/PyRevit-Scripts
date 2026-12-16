@@ -204,7 +204,7 @@ def _button_role_from_text(caption):
     return None
 
 
-def _round_button(button, radius=6):
+def _round_button(button, radius=8):
     """Clip a WinForms button to a softly rounded rectangle."""
     try:
         width = max(1, int(button.Width))

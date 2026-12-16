@@ -499,6 +499,8 @@ def _remove_default_button_outline(form):
             try:
                 if isinstance(active, WF.Button):
                     return
+                if isinstance(active, WF.ComboBox) and active.DroppedDown:
+                    return
                 if (isinstance(active, WF.TextBoxBase)
                         and active.Multiline and active.AcceptsReturn):
                     return

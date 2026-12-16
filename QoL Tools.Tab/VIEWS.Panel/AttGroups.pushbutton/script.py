@@ -421,9 +421,12 @@ def refresh_list(sender=None, args=None):
             control.Dispose()
         list_panel.Controls.Clear()
 
-        y = 8
+        # Rows are rebuilt after the form has been DPI-scaled, so every
+        # measurement goes through qol_ui.px (design pixels -> real pixels).
+        s = lambda value: qol_ui.px(list_panel, value)
+        y = s(8)
         visible_count = 0
-        panel_width = max(300, list_panel.ClientSize.Width - 30)
+        panel_width = max(s(300), list_panel.ClientSize.Width - s(30))
 
         for model_id, model_data in sorted_model_groups:
             model_name = model_data["name"]
@@ -442,17 +445,17 @@ def refresh_list(sender=None, args=None):
             section = WF.GroupBox()
             section.Text = model_name
             section.Font = SD.Font("Segoe UI", 9, SD.FontStyle.Bold)
-            section.Location = SD.Point(8, y)
+            section.Location = SD.Point(s(8), y)
             section.Width = panel_width
-            section.Height = 32 + len(filtered_choices) * 27
+            section.Height = s(32) + len(filtered_choices) * s(27)
             section.Anchor = WF.AnchorStyles.Top | WF.AnchorStyles.Left | WF.AnchorStyles.Right
 
-            item_y = 25
+            item_y = s(25)
             for choice in filtered_choices:
                 checkbox = WF.CheckBox()
                 checkbox.Text = choice["detail_name"]
-                checkbox.Location = SD.Point(12, item_y)
-                checkbox.Size = SD.Size(max(200, panel_width - 35), 24)
+                checkbox.Location = SD.Point(s(12), item_y)
+                checkbox.Size = SD.Size(max(s(200), panel_width - s(35)), s(24))
                 checkbox.Anchor = WF.AnchorStyles.Top | WF.AnchorStyles.Left | WF.AnchorStyles.Right
                 checkbox.Font = SD.Font("Segoe UI", 9)
                 checkbox.AutoEllipsis = True
@@ -461,11 +464,11 @@ def refresh_list(sender=None, args=None):
                 section.Controls.Add(checkbox)
 
                 visible_keys.append(choice["key"])
-                item_y += 27
+                item_y += s(27)
 
             list_panel.Controls.Add(section)
             qol_ui.style_tree(section)
-            y += section.Height + 9
+            y += section.Height + s(9)
 
         counter_label.Text = "{} of {} detail groups".format(visible_count, len(all_choices))
     finally:

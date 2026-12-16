@@ -163,6 +163,55 @@ def dpi_value(control, value):
     return 0
 
 
+def px(control, value):
+    """Measurement in 96-DPI design pixels, valid at any moment.
+
+    While a form is still being built, WinForms has not scaled it yet and will
+    scale every control itself when it is shown, so the value is returned as is.
+    Once the form's window exists the scaling has already happened, so controls
+    created or moved at runtime (rebuilt lists, resize handlers) must be scaled
+    here or they end up too small next to the rest of the window.
+    """
+    try:
+        form = control.FindForm()
+        if form is None or not form.IsHandleCreated:
+            return value
+    except Exception:
+        return value
+    return dpi_value(control, value)
+
+
+def fit_to_screen(form):
+    """Keep a form inside the working area of the monitor it is on.
+
+    A 900x680 design becomes 1800x1360 at 200%, which is larger than most
+    laptop screens, so the size (and minimum size) is capped to what fits.
+    """
+    try:
+        area = WF.Screen.FromControl(form).WorkingArea
+        width = min(int(form.Width), int(area.Width))
+        height = min(int(form.Height), int(area.Height))
+        minimum = form.MinimumSize
+        form.MinimumSize = SD.Size(min(int(minimum.Width), width),
+                                   min(int(minimum.Height), height))
+        if width != int(form.Width) or height != int(form.Height):
+            form.Size = SD.Size(width, height)
+            try:
+                # a window that cannot be resized must still reach every control
+                if form.FormBorderStyle in (WF.FormBorderStyle.FixedDialog,
+                                            WF.FormBorderStyle.FixedSingle,
+                                            WF.FormBorderStyle.Fixed3D):
+                    form.AutoScroll = True
+            except Exception:
+                pass
+        left = max(int(area.Left), min(int(form.Left), int(area.Right) - int(form.Width)))
+        top = max(int(area.Top), min(int(form.Top), int(area.Bottom) - int(form.Height)))
+        if left != int(form.Left) or top != int(form.Top):
+            form.Location = SD.Point(left, top)
+    except Exception:
+        pass
+
+
 def dpi_description(control=None):
     """Readable DPI value for diagnostics and the UI Gallery."""
     scale = dpi_scale(control)
@@ -204,10 +253,12 @@ def _attach_dpi_form_hooks(form):
 
     def on_shown(sender, args):
         _refresh_dpi_styles(sender)
+        fit_to_screen(sender)
 
     def on_dpi_changed(sender, args):
         # WinForms handles AutoScaleMode.Dpi. Refresh only custom pixel metrics.
         _refresh_dpi_styles(sender)
+        fit_to_screen(sender)
 
     form.Shown += on_shown
     try:
@@ -315,30 +366,126 @@ def _button_role_from_text(caption):
     return None
 
 
-def _round_button(button, radius=12):
-    """Clip a WinForms button to a softly rounded rectangle."""
+def _rounded_path(x, y, width, height, radius):
+    """Closed rounded-rectangle path (float geometry, used for smooth edges)."""
+    x, y, width, height = float(x), float(y), float(width), float(height)
+    diameter = max(1.0, float(radius) * 2.0)
+    path = SDD2.GraphicsPath()
+    path.AddArc(x, y, diameter, diameter, 180.0, 90.0)
+    path.AddArc(x + width - diameter, y, diameter, diameter, 270.0, 90.0)
+    path.AddArc(x + width - diameter, y + height - diameter,
+                diameter, diameter, 0.0, 90.0)
+    path.AddArc(x, y + height - diameter, diameter, diameter, 90.0, 90.0)
+    path.CloseFigure()
+    return path
+
+
+# Buttons used to be clipped with Control.Region, which Windows cuts with hard,
+# un-antialiased pixel edges (the "pixelated" look). They are now painted by us
+# with anti-aliasing instead. Colours still come from FlatAppearance, so every
+# role colour set in style_button is unchanged.
+_BUTTON_RADIUS = {}
+_BUTTON_STATE = {}
+_SMOOTH_BUTTONS = set()
+
+
+def _paint_smooth_button(sender, event):
+    graphics = event.Graphics
+    width = int(sender.ClientSize.Width)
+    height = int(sender.ClientSize.Height)
+    if width < 3 or height < 3:
+        return
     try:
-        width = max(1, int(button.Width))
-        height = max(1, int(button.Height))
-        radius = max(2, min(int(radius), int(height / 2), int(width / 2)))
-        path = SDD2.GraphicsPath()
-        diameter = radius * 2
-        path.AddArc(0, 0, diameter, diameter, 180, 90)
-        path.AddArc(width - diameter - 1, 0, diameter, diameter, 270, 90)
-        path.AddArc(width - diameter - 1, height - diameter - 1,
-                    diameter, diameter, 0, 90)
-        path.AddArc(0, height - diameter - 1, diameter, diameter, 90, 90)
-        path.CloseFigure()
-        old_region = button.Region
-        button.Region = SD.Region(path)
+        parent_back = sender.Parent.BackColor if sender.Parent is not None else color("bg")
+    except Exception:
+        parent_back = color("bg")
+    graphics.Clear(parent_back)               # square corners vanish into the parent
+    set_graphics_quality(graphics, False)
+
+    flat = sender.FlatAppearance
+    state = _BUTTON_STATE.get(id(sender), {})
+    if not sender.Enabled:
+        fill, edge, text_color = color("panel_alt"), color("border_deep"), color("muted")
+    else:
+        text_color = sender.ForeColor
+        edge = flat.BorderColor
+        if state.get("down"):
+            fill = flat.MouseDownBackColor
+        elif state.get("hover"):
+            fill = flat.MouseOverBackColor
+        else:
+            fill = sender.BackColor
+
+    border = int(flat.BorderSize)
+    half = border / 2.0
+    radius = min(float(dpi_value(sender, _BUTTON_RADIUS.get(id(sender), 12))),
+                 (height - border) / 2.0, (width - border) / 2.0)
+    path = _rounded_path(half, half, width - border - 1, height - border - 1,
+                         max(1.0, radius))
+    brush = SD.SolidBrush(fill)
+    try:
+        graphics.FillPath(brush, path)
+        if border > 0:
+            pen = SD.Pen(edge, float(border))
+            try:
+                graphics.DrawPath(pen, path)
+            finally:
+                pen.Dispose()
+    finally:
+        brush.Dispose()
         path.Dispose()
-        if old_region is not None:
+
+    pad = dpi_value(sender, 6)
+    WF.TextRenderer.DrawText(
+        graphics, str(sender.Text), sender.Font,
+        SD.Rectangle(pad, 0, max(1, width - pad * 2), height),
+        text_color, fill,
+        WF.TextFormatFlags.HorizontalCenter | WF.TextFormatFlags.VerticalCenter
+        | WF.TextFormatFlags.SingleLine | WF.TextFormatFlags.EndEllipsis
+        | WF.TextFormatFlags.HidePrefix)
+
+
+def _install_smooth_button(button, radius):
+    """Replace region clipping with anti-aliased painting (idempotent)."""
+    _BUTTON_RADIUS[id(button)] = radius
+    try:
+        if button.Region is not None:         # left over from an older style
+            old_region = button.Region
+            button.Region = None
             old_region.Dispose()
     except Exception:
         pass
 
+    key = id(button)
+    if key not in _SMOOTH_BUTTONS:
+        _SMOOTH_BUTTONS.add(key)
 
-_ROUNDED_BUTTONS = set()
+        def set_state(**flags):
+            def handler(sender, args):
+                _BUTTON_STATE.setdefault(id(sender), {}).update(flags)
+                sender.Invalidate()
+            return handler
+
+        def invalidate(sender, args):
+            sender.Invalidate()
+
+        button.Paint += _paint_smooth_button
+        button.MouseEnter += set_state(hover=True)
+        button.MouseLeave += set_state(hover=False, down=False)
+        button.MouseDown += set_state(down=True)
+        button.MouseUp += set_state(down=False)
+        button.EnabledChanged += invalidate
+        button.TextChanged += invalidate
+        button.SizeChanged += invalidate
+        try:
+            # paint the base button and our shape in one buffer: no flicker
+            import System.Reflection as SR
+            prop = button.GetType().GetProperty(
+                "DoubleBuffered", SR.BindingFlags.Instance | SR.BindingFlags.NonPublic)
+            prop.SetValue(button, True, None)
+        except Exception:
+            pass
+    button.Invalidate()
 
 
 def style_button(button, role=None):
@@ -402,13 +549,7 @@ def style_button(button, role=None):
         button.FlatAppearance.MouseDownBackColor = color("button_pressed")
         radius = 12
 
-    _round_button(button, dpi_value(button, radius))
-    key = id(button)
-    if key not in _ROUNDED_BUTTONS:
-        def refresh_rounding(sender, args):
-            _round_button(sender, dpi_value(sender, radius))
-        button.SizeChanged += refresh_rounding
-        _ROUNDED_BUTTONS.add(key)
+    _install_smooth_button(button, radius)
 
 
 

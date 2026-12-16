@@ -8,6 +8,8 @@ Other user-applied graphic overrides are left unchanged.
 #! python3
 
 import uuid
+import os
+import sys
 
 import clr
 clr.AddReference("RevitAPI")
@@ -23,6 +25,14 @@ from Autodesk.Revit.Exceptions import OperationCanceledException
 
 from pyrevit import script
 
+# Use the same lazy Graphite report styling as the main command.
+_qol_root = os.path.dirname(os.path.abspath(__file__))
+while (not os.path.isdir(os.path.join(_qol_root, "lib"))
+       and os.path.dirname(_qol_root) != _qol_root):
+    _qol_root = os.path.dirname(_qol_root)
+sys.path.insert(0, os.path.join(_qol_root, "lib"))
+import qol_ui
+
 RED = Color(255, 0, 0)
 LINE_WEIGHT = 8
 SURFACE_TRANSPARENCY = 45
@@ -30,7 +40,7 @@ SURFACE_TRANSPARENCY = 45
 uidoc = __revit__.ActiveUIDocument
 doc = uidoc.Document
 view = doc.ActiveView
-output = script.get_output()
+output = qol_ui.style_output(script.get_output())
 
 
 def supports_graphics_overrides(active_view):

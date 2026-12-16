@@ -458,6 +458,55 @@ def style_tree(control):
         style_tree(child)
 
 
+_FORM_KEY_HANDLERS = {}
+
+
+def _remove_default_button_outline(form):
+    """Keep Enter-to-activate behavior without WinForms' default-button ring."""
+    try:
+        default_button = form.AcceptButton
+    except Exception:
+        default_button = None
+
+    if default_button is None:
+        return
+
+    try:
+        # The default AcceptButton is drawn with a special outer ring by
+        # WinForms even when FlatAppearance.BorderSize is zero.
+        form.AcceptButton = None
+        form.KeyPreview = True
+
+        def handle_enter(sender, args):
+            if args.KeyCode != WF.Keys.Enter:
+                return
+
+            active = sender.ActiveControl
+            try:
+                if (isinstance(active, WF.TextBoxBase)
+                        and active.Multiline and active.AcceptsReturn):
+                    return
+            except Exception:
+                pass
+
+            try:
+                if default_button.Enabled and default_button.Visible:
+                    args.Handled = True
+                    args.SuppressKeyPress = True
+                    default_button.PerformClick()
+            except Exception:
+                pass
+
+        form.KeyDown += handle_enter
+        _FORM_KEY_HANDLERS[id(form)] = handle_enter
+    except Exception:
+        # Never prevent the form from opening if this optional polish fails.
+        try:
+            form.AcceptButton = default_button
+        except Exception:
+            pass
+
+
 def style_form(form):
     """Call once, after all controls have been added."""
     form.SuspendLayout()
@@ -468,6 +517,7 @@ def style_form(form):
     form.Font = font(9.0)
     for child in list(form.Controls):
         style_tree(child)
+    _remove_default_button_outline(form)
     form.ResumeLayout()
     _dark_title_bar(form)
 

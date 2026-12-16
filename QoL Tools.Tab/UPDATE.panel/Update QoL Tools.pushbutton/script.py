@@ -1,3 +1,5 @@
+#! python3
+# -*- coding: utf-8 -*-
 # -*- coding: utf-8 -*-
 """Download the latest QoL Tools and reload pyRevit after a successful update."""
 

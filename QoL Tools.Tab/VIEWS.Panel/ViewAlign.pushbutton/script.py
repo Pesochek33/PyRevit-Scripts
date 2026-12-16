@@ -36,7 +36,6 @@ import Autodesk.Revit.DB as DB
 import System.Windows.Forms as WF
 import System.Drawing as SD
 
-from Autodesk.Revit.UI import TaskDialog
 from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectType
 from Autodesk.Revit.Exceptions import OperationCanceledException
 
@@ -604,9 +603,9 @@ def main():
     active_view = doc.ActiveView
 
     if not isinstance(active_view, DB.ViewSheet):
-        TaskDialog.Show(
-            "H&V View Align",
-            "Please open the target sheet before running H&V View Align."
+        qol_ui.message(
+            "Please open the target sheet before running H&V View Align.",
+            "H&V View Align"
         )
         return
 
@@ -636,9 +635,9 @@ def main():
             selected_viewports.append(viewport)
 
     if len(selected_viewports) < 2:
-        TaskDialog.Show(
-            "H&V View Align",
-            "Select at least two placed viewports on the active sheet."
+        qol_ui.message(
+            "Select at least two placed viewports on the active sheet.",
+            "H&V View Align"
         )
         return
 
@@ -673,7 +672,7 @@ def main():
         message = "Not enough valid viewports to align."
         if geometry_errors:
             message += "\n\n" + "\n".join(geometry_errors[:8])
-        TaskDialog.Show("H&V View Align", message)
+        qol_ui.message(message, "H&V View Align")
         return
 
     answer = ask_settings(active_view, viewport_data)
@@ -798,7 +797,7 @@ if __name__ == "__main__":
         main()
     except Exception as ex:
         try:
-            TaskDialog.Show("H&V View Align - Error", str(ex))
+            qol_ui.message(str(ex), "H&V View Align - Error")
         except Exception:
             pass
         try:

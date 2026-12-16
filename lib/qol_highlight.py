@@ -61,8 +61,20 @@ def _load():
 
 
 def _save(data):
-    with open(_store_path(), "w") as handle:
-        json.dump(data, handle)
+    """Write highlight state atomically so an interrupted write cannot corrupt it."""
+    target = _store_path()
+    temporary = target + ".tmp"
+    try:
+        with open(temporary, "w") as handle:
+            json.dump(data, handle)
+        os.replace(temporary, target)
+    except Exception:
+        try:
+            if os.path.isfile(temporary):
+                os.remove(temporary)
+        except Exception:
+            pass
+        raise
 
 
 def _idv(element_id):

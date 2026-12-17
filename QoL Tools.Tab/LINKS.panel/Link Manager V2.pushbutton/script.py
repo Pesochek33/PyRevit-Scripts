@@ -1704,6 +1704,49 @@ pending_label.BackColor = footer_color
 footer_panel.SendToBack()
 
 qol_ui.use_tab_buttons(form, tabs)
+# Link Manager V2 — initial tab highlight fix
+#
+# INSERT this block immediately AFTER:
+#     qol_ui.use_tab_buttons(form, tabs)
+#
+# This is a small patch for the existing script.py, NOT a standalone
+# replacement for the complete Link Manager script.
+
+def refresh_link_tools_tab_state(sender=None, args=None):
+    """Reapply tab-button styles after WinForms finishes initializing."""
+    try:
+        if tabs.TabPages.Count and tabs.SelectedIndex < 0:
+            tabs.SelectedIndex = 0
+
+        selected_index = tabs.SelectedIndex
+        page_titles = [str(tabs.TabPages[i].Text)
+                       for i in range(tabs.TabPages.Count)]
+
+        for control in form.Controls:
+            if not isinstance(control, Button):
+                continue
+
+            try:
+                tab_index = page_titles.index(str(control.Text))
+            except ValueError:
+                continue
+
+            qol_ui.style_button(
+                control,
+                "tab-active" if tab_index == selected_index else "tab"
+            )
+            control.Invalidate()
+    except Exception:
+        # The visual correction must never prevent Link Manager from opening.
+        pass
+
+
+# Reapply after the native form and TabControl handles have been initialized.
+form.Shown += refresh_link_tools_tab_state
+
+# Keep the visual state synchronized when the user changes tabs.
+tabs.SelectedIndexChanged += refresh_link_tools_tab_state
+
 dialog_result = form.ShowDialog()
 
 

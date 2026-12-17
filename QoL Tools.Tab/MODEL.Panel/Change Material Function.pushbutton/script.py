@@ -1,17 +1,17 @@
 # -*- coding: utf-8 -*-
-"""Change the compound-layer function for a chosen material in used project walls.
+"""Change the compound-layer function for a chosen material in used project walls and floors.
 
 Revit / pyRevit target:
     Revit 2025, pyRevit 7.x, CPython 3
 
 Workflow:
-    1. Find basic wall types used by Wall instances in the active document.
-    2. Let the user choose a material used in those wall compound structures.
+    1. Find used Basic Wall types and Floor types with compound structures.
+    2. Let the user choose a material used in those compound structures.
     3. Let the user choose the new layer function.
     4. Preview the impact and ask for confirmation.
-    5. Update all matching layers on each affected wall type.
+    5. Update all matching layers on each affected type.
 
-Only the active document is modified. Linked models and unused wall types are not.
+Only the active document is modified. Linked models and unused types are not.
 """
 
 from pyrevit import revit, forms
@@ -20,6 +20,7 @@ from Autodesk.Revit.DB import (
     FilteredElementCollector,
     Wall,
     WallKind,
+    Floor,
     Material,
     ElementId,
     Transaction,
@@ -33,7 +34,7 @@ from Autodesk.Revit.DB import (
 # Configuration
 # -----------------------------------------------------------------------------
 
-WINDOW_TITLE = "Change Wall Layer Function"
+WINDOW_TITLE = "Change Wall / Floor Layer Function"
 MEMBRANE_WIDTH_TOLERANCE = 1.0e-9  # internal feet; effectively zero thickness
 
 FUNCTION_OPTIONS = [
@@ -57,11 +58,12 @@ def id_key(element_id):
         return int(element_id.IntegerValue)
 
 
-def get_wall_type_label(wall_type):
+def get_type_label(host_type, category_label):
     try:
-        return wall_type.Name
+        type_name = host_type.Name
     except Exception:
-        return "Wall Type (ID {})".format(id_key(wall_type.Id))
+        type_name = "Type (ID {})".format(id_key(host_type.Id))
+    return "{}: {}".format(category_label, type_name)
 
 
 def safe_rollback(sub_transaction):
@@ -72,8 +74,35 @@ def safe_rollback(sub_transaction):
         pass
 
 
-def collect_used_basic_wall_types(document):
-    """Collect unique Basic Wall types referenced by project Wall instances."""
+def _add_used_type(type_data, document, type_id, category_label, instance):
+    """Add/increment a used host type, provided it has a compound structure."""
+    key = id_key(type_id)
+    if key not in type_data:
+        host_type = document.GetElement(type_id)
+        if host_type is None:
+            return
+
+        try:
+            compound = host_type.GetCompoundStructure()
+        except Exception:
+            compound = None
+
+        if compound is None:
+            return
+
+        type_data[key] = {
+            "host_type": host_type,
+            "category": category_label,
+            "name": get_type_label(host_type, category_label),
+            "instance_count": 0,
+            "compound": compound,
+        }
+
+    type_data[key]["instance_count"] += 1
+
+
+def collect_used_host_types(document):
+    """Collect unique used Basic Wall and Floor types with compound structures."""
     type_data = {}
 
     walls = (FilteredElementCollector(document)
@@ -83,34 +112,31 @@ def collect_used_basic_wall_types(document):
 
     for wall in walls:
         try:
-            type_id = wall.GetTypeId()
-            key = id_key(type_id)
-            if key not in type_data:
-                wall_type = document.GetElement(type_id)
-                if wall_type is None or wall_type.Kind != WallKind.Basic:
-                    continue
-
-                compound = wall_type.GetCompoundStructure()
-                if compound is None:
-                    continue
-
-                type_data[key] = {
-                    "wall_type": wall_type,
-                    "name": get_wall_type_label(wall_type),
-                    "instance_count": 0,
-                    "compound": compound,
-                }
-
-            type_data[key]["instance_count"] += 1
+            wall_type = document.GetElement(wall.GetTypeId())
+            if wall_type is None or wall_type.Kind != WallKind.Basic:
+                continue
+            _add_used_type(type_data, document, wall.GetTypeId(), "Wall", wall)
         except Exception:
             # Skip unusual or unsupported wall instances without stopping the scan.
+            continue
+
+    floors = (FilteredElementCollector(document)
+              .OfClass(Floor)
+              .WhereElementIsNotElementType()
+              .ToElements())
+
+    for floor in floors:
+        try:
+            _add_used_type(type_data, document, floor.GetTypeId(), "Floor", floor)
+        except Exception:
+            # Skip unusual or unsupported floor instances without stopping the scan.
             continue
 
     return type_data
 
 
 def build_material_usage(document, type_data):
-    """Map material IDs to their usage in the collected wall types."""
+    """Map material IDs to their usage in the collected wall/floor types."""
     material_usage = {}
 
     for type_key, entry in type_data.items():
@@ -134,27 +160,44 @@ def build_material_usage(document, type_data):
                 if material_key not in material_usage:
                     material_usage[material_key] = {
                         "material": material,
-                        "wall_types": {},
+                        "types": {},
                         "layer_count": 0,
+                        "wall_type_keys": set(),
+                        "floor_type_keys": set(),
                     }
 
                 usage = material_usage[material_key]
-                if type_key not in usage["wall_types"]:
-                    usage["wall_types"][type_key] = {
+                if type_key not in usage["types"]:
+                    usage["types"][type_key] = {
                         "entry": entry,
                         "layers": [],
                     }
 
-                usage["wall_types"][type_key]["layers"].append({
+                usage["types"][type_key]["layers"].append({
                     "index": layer_index,
                     "width": layer.Width,
                     "function": compound.GetLayerFunction(layer_index),
                 })
                 usage["layer_count"] += 1
+                if entry["category"] == "Wall":
+                    usage["wall_type_keys"].add(type_key)
+                elif entry["category"] == "Floor":
+                    usage["floor_type_keys"].add(type_key)
             except Exception:
                 continue
 
     return material_usage
+
+
+def format_type_preview(type_rows, limit=15):
+    names = sorted(
+        [row["entry"]["name"] for row in type_rows],
+        key=lambda value: value.lower(),
+    )
+    preview = "\n".join("• " + name for name in names[:limit])
+    if len(names) > limit:
+        preview += "\n• ... and {} more".format(len(names) - limit)
+    return preview
 
 
 def main():
@@ -167,11 +210,11 @@ def main():
                     title=WINDOW_TITLE, warn_icon=True)
         return
 
-    # 1. Collect used Basic Wall types.
-    type_data = collect_used_basic_wall_types(doc)
+    # 1. Collect used Basic Wall and Floor types.
+    type_data = collect_used_host_types(doc)
     if not type_data:
         forms.alert(
-            "No used Basic Wall types with compound structures were found in this project.",
+            "No used Basic Wall or Floor types with compound structures were found in this project.",
             title=WINDOW_TITLE,
         )
         return
@@ -180,7 +223,7 @@ def main():
     material_usage = build_material_usage(doc, type_data)
     if not material_usage:
         forms.alert(
-            "No assigned materials were found in the compound layers of used Basic Walls.",
+            "No assigned materials were found in the compound layers of used Basic Walls or Floors.",
             title=WINDOW_TITLE,
         )
         return
@@ -189,9 +232,10 @@ def main():
     material_by_label = {}
     for material_key, usage in material_usage.items():
         material = usage["material"]
-        type_count = len(usage["wall_types"])
-        label = "{}  |  {} wall type(s), {} layer(s)".format(
-            material.Name, type_count, usage["layer_count"]
+        wall_count = len(usage["wall_type_keys"])
+        floor_count = len(usage["floor_type_keys"])
+        label = "{}  |  {} wall type(s), {} floor type(s), {} layer(s)".format(
+            material.Name, wall_count, floor_count, usage["layer_count"]
         )
         # Add the ElementId only in the rare case that labels collide.
         if label in material_by_label:
@@ -217,7 +261,7 @@ def main():
     function_labels = [item[0] for item in FUNCTION_OPTIONS]
     selected_function_label = forms.CommandSwitchWindow.show(
         function_labels,
-        message="Choose the new function for every layer using: {}".format(
+        message="Choose the new function for every wall/floor layer using: {}".format(
             selected_material.Name
         ),
     )
@@ -230,11 +274,10 @@ def main():
     # Determine which layers genuinely need a change.
     changed_layer_count = 0
     unchanged_layer_count = 0
-    matched_instance_count = 0
     affected_type_rows = []
     membrane_conflicts = []
 
-    for type_key, type_usage in selected_usage["wall_types"].items():
+    for type_key, type_usage in selected_usage["types"].items():
         entry = type_usage["entry"]
         layers_to_change = []
 
@@ -255,7 +298,6 @@ def main():
                 "layers": layers_to_change,
             })
             changed_layer_count += len(layers_to_change)
-            matched_instance_count += entry["instance_count"]
 
     # A membrane layer must have zero thickness. Abort the whole operation
     # rather than making a partial update if any matching layer has thickness.
@@ -266,8 +308,8 @@ def main():
             preview += "\n• ... and {} more".format(len(unique_conflicts) - 12)
         forms.alert(
             "Revit requires Membrane layers to have zero thickness.\n\n"
-            "At least one layer using this material has a non-zero thickness, "
-            "so no wall types were changed.\n\nAffected wall types:\n{}".format(preview),
+            "At least one matching layer using this material has a non-zero thickness, "
+            "so no wall or floor types were changed.\n\nAffected types:\n{}".format(preview),
             title=WINDOW_TITLE,
             warn_icon=True,
         )
@@ -282,30 +324,28 @@ def main():
         )
         return
 
-    affected_type_names = sorted(
-        [row["entry"]["name"] for row in affected_type_rows],
-        key=lambda value: value.lower(),
-    )
-    type_preview = "\n".join("• " + name for name in affected_type_names[:15])
-    if len(affected_type_names) > 15:
-        type_preview += "\n• ... and {} more".format(len(affected_type_names) - 15)
+    wall_type_rows = [row for row in affected_type_rows if row["entry"]["category"] == "Wall"]
+    floor_type_rows = [row for row in affected_type_rows if row["entry"]["category"] == "Floor"]
+    wall_layer_count = sum(len(row["layers"]) for row in wall_type_rows)
+    floor_layer_count = sum(len(row["layers"]) for row in floor_type_rows)
+    wall_instance_count = sum(row["entry"]["instance_count"] for row in wall_type_rows)
+    floor_instance_count = sum(row["entry"]["instance_count"] for row in floor_type_rows)
 
+    type_preview = format_type_preview(affected_type_rows)
     confirmation = (
         "Material: {}\n"
         "New layer function: {}\n\n"
-        "Wall types to modify: {}\n"
-        "Matching layers to change: {}\n"
-        "Wall instances using those types: {}\n"
+        "Wall types to modify: {} ({} matching layers, {} instances)\n"
+        "Floor types to modify: {} ({} matching layers, {} instances)\n"
         "Matching layers already using this function: {}\n\n"
-        "Wall types:\n{}\n\n"
-        "This edits the wall types, so all instances of each affected type will be updated. "
+        "Affected types:\n{}\n\n"
+        "This edits the host types, so all instances of each affected type will be updated. "
         "Continue?"
     ).format(
         selected_material.Name,
         selected_function_label,
-        len(affected_type_rows),
-        changed_layer_count,
-        matched_instance_count,
+        len(wall_type_rows), wall_layer_count, wall_instance_count,
+        len(floor_type_rows), floor_layer_count, floor_instance_count,
         unchanged_layer_count,
         type_preview,
     )
@@ -316,9 +356,9 @@ def main():
 
     # 4. Apply. Each type is isolated in a SubTransaction so one invalid type
     #    does not prevent other valid types from being updated.
-    transaction = Transaction(doc, "Change Wall Layer Function")
-    updated_type_count = 0
-    updated_layer_count = 0
+    transaction = Transaction(doc, "Change Wall / Floor Layer Function")
+    updated_type_counts = {"Wall": 0, "Floor": 0}
+    updated_layer_counts = {"Wall": 0, "Floor": 0}
     failed_types = []
 
     try:
@@ -326,14 +366,15 @@ def main():
 
         for row in affected_type_rows:
             entry = row["entry"]
-            wall_type = entry["wall_type"]
+            host_type = entry["host_type"]
+            category_label = entry["category"]
             sub_transaction = SubTransaction(doc)
 
             try:
                 sub_transaction.Start()
-                compound = wall_type.GetCompoundStructure()
+                compound = host_type.GetCompoundStructure()
                 if compound is None:
-                    raise Exception("Wall type no longer has a compound structure.")
+                    raise Exception("Type no longer has a compound structure.")
 
                 local_changed_count = 0
                 for layer_info in row["layers"]:
@@ -341,13 +382,13 @@ def main():
                     compound.SetLayerFunction(layer_index, selected_function)
                     local_changed_count += 1
 
-                wall_type.SetCompoundStructure(compound)
+                host_type.SetCompoundStructure(compound)
                 sub_status = sub_transaction.Commit()
                 if sub_status != TransactionStatus.Committed:
-                    raise Exception("Revit did not commit this wall type.")
+                    raise Exception("Revit did not commit this type.")
 
-                updated_type_count += 1
-                updated_layer_count += local_changed_count
+                updated_type_counts[category_label] += 1
+                updated_layer_counts[category_label] += local_changed_count
 
             except Exception as error:
                 safe_rollback(sub_transaction)
@@ -383,8 +424,14 @@ def main():
         "Material: {}".format(selected_material.Name),
         "New function: {}".format(selected_function_label),
         "",
-        "Updated wall types: {} of {}".format(updated_type_count, len(affected_type_rows)),
-        "Updated layers: {}".format(updated_layer_count),
+        "Updated wall types: {} of {}".format(
+            updated_type_counts["Wall"], len(wall_type_rows)
+        ),
+        "Updated wall layers: {}".format(updated_layer_counts["Wall"]),
+        "Updated floor types: {} of {}".format(
+            updated_type_counts["Floor"], len(floor_type_rows)
+        ),
+        "Updated floor layers: {}".format(updated_layer_counts["Floor"]),
     ]
 
     if failed_types:

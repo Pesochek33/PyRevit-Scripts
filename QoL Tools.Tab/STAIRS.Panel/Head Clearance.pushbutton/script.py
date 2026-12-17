@@ -200,6 +200,33 @@ def face_points(face):
     return pts
 
 
+def top_face_points(solid):
+    """(u, v) where the upward faces (tread and landing tops) cross the section.
+
+    Read from the faces themselves, so a tread is still found when Revit cannot
+    cut its solid and only the structure under it would be left.
+    """
+    right, origin = view.RightDirection, view.Origin
+    normal = view.ViewDirection
+    pts = []
+    for face in solid.Faces:
+        if not isinstance(face, PlanarFace) or face.FaceNormal.Z < 0.999:
+            continue
+        for loop in face.GetEdgesAsCurveLoops():
+            for curve in loop:
+                ends = list(curve.Tessellate())
+                for p, q in zip(ends, ends[1:]):
+                    dp = p.Subtract(origin).DotProduct(normal)
+                    dq = q.Subtract(origin).DotProduct(normal)
+                    if dp * dq > 0 or abs(dp - dq) < 1e-9:
+                        continue
+                    t = dp / (dp - dq)
+                    u = (p.Subtract(origin).DotProduct(right) * (1 - t)
+                         + q.Subtract(origin).DotProduct(right) * t)
+                    pts.append((u, p.Z + (q.Z - p.Z) * t))
+    return pts
+
+
 def level_offsets(stair):
     """Vertical offsets of every copy of a grouped multistorey stair."""
     ms_id = stair.MultistoryStairsId
@@ -483,6 +510,7 @@ def main():
                         solid_to_check = SolidUtils.CreateTransformed(
                             solid, Transform.CreateTranslation(XYZ(0, 0, dz)))
                     stair_solids.append((int(part_id), solid_to_check))
+                    pts.extend(top_face_points(solid_to_check))
                     plane = Plane.CreateByNormalAndOrigin(normal, origin)
                     for face in cut_faces(solid_to_check, plane):
                         pts.extend(face_points(face))
@@ -796,3 +824,8 @@ else:
 
     if report_row_count == 0:
         output.print_md("**No stair rows were generated.** Check the selection and active view.")
+
+    # Warnings such as "Could not cut id ..." must be visible to be fixed.
+    output.print_md("## Notes")
+    for message in messages:
+        output.print_md("- " + str(message))

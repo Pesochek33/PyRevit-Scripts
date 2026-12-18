@@ -346,6 +346,7 @@ class CheckList(object):
     def __init__(self, parent, x, y, w, h, anchor, on_change, toggle_on_text=True):
         self.on_change = on_change
         self.toggle_on_text = toggle_on_text
+        self.states = []        # master copy of the tick states (survives image-list swaps)
         lv = ListView()
         lv.Location = Point(x, y)
         lv.Size = Size(w, h)
@@ -385,7 +386,18 @@ class CheckList(object):
                 replacement = make_state_images(target_size)
                 self.lv.StateImageList = replacement
                 image_list.Dispose()
+                self._reapply_states()
                 self.lv.Invalidate()
+        except Exception:
+            pass
+
+    def _reapply_states(self):
+        """Restore native state indices from the master copy (a swapped
+        StateImageList can reset them to -1, which hides the tick boxes)."""
+        try:
+            for i, state in enumerate(self.states):
+                if i < self.lv.Items.Count:
+                    self.lv.Items[i].StateImageIndex = state
         except Exception:
             pass
 
@@ -402,7 +414,9 @@ class CheckList(object):
         text_left = event.Bounds.X + 5
         if event.ColumnIndex == 0:
             try:
-                state_index = int(event.Item.StateImageIndex)
+                idx = event.Item.Index
+                state_index = (self.states[idx] if 0 <= idx < len(self.states)
+                               else int(event.Item.StateImageIndex))
                 if state_index >= 0:
                     icon_size = qol_ui.dpi_value(sender, 20)
                     icon_x = event.Bounds.X + qol_ui.dpi_value(sender, 4)
@@ -411,7 +425,7 @@ class CheckList(object):
                     box_size = qol_ui.dpi_value(sender, 16)
                     box_rect = Rectangle(icon_x + box_inset, image_y + box_inset,
                                          box_size, box_size)
-                    checked_state = int(event.Item.StateImageIndex)
+                    checked_state = state_index
                     event.Graphics.FillRectangle(SolidBrush(qol_ui.color("field")), box_rect)
                     event.Graphics.DrawRectangle(
                         Pen(qol_ui.color("accent") if checked_state else qol_ui.color("muted"),
@@ -462,6 +476,7 @@ class CheckList(object):
         lv.BeginUpdate()
         lv.Items.Clear()
         self.before_click = []
+        self.states = [int(state) for _text, state in entries]
         widest = 0
         for text, state in entries:
             item = ListViewItem(text)
@@ -478,10 +493,15 @@ class CheckList(object):
         return self.lv.Items.Count
 
     def get_state(self, index):
+        if 0 <= index < len(self.states):
+            return self.states[index]
         return int(self.lv.Items[index].StateImageIndex)
 
     def set_state(self, index, state):
+        if 0 <= index < len(self.states):
+            self.states[index] = int(state)
         self.lv.Items[index].StateImageIndex = state
+        self.lv.Invalidate()
 
     def selected_indices(self):
         return sorted(int(i) for i in self.lv.SelectedIndices)

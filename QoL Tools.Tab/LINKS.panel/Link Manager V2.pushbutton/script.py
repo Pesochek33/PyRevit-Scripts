@@ -42,7 +42,7 @@ from System.Windows.Forms import (
     CheckBox, TabControl,
     TabPage, ScrollBars, ListView, ListViewItem, ColumnHeaderStyle, ImageList,
     ColorDepth, Keys, Control, MouseButtons, ListViewHitTestLocations,
-    TextRenderer, View as WinView, Timer
+    TextRenderer, TextFormatFlags, View as WinView, Timer
 )
 from System.Drawing import (
     Point, Size, Rectangle, Font, FontStyle, Color, Bitmap, Graphics, Pen, SolidBrush)
@@ -312,17 +312,69 @@ if not link_records:
 # ---------------------------------------------------------------------
 # Check lists: tick by clicking the box or the name, Ctrl/Shift select rows
 # ---------------------------------------------------------------------
-def make_state_images(size=20):
-    """Transparent state slots; the owner-draw routine paints live-DPI glyphs."""
-    size = max(1, int(size))
-    images = ImageList()
-    images.ImageSize = Size(size, size)
-    images.ColorDepth = ColorDepth.Depth32Bit
+def make_state_glyphs(size=20):
+    """Three finished checkbox bitmaps: 0 = grey outline, 1 = orange + tick, 2 = mixed.
+
+    The glyphs live in the ListView's own state image list, so Windows paints
+    them natively on every repaint - the boxes no longer depend on the
+    owner-draw callback being used by that particular PC."""
+    size = max(8, int(size))
+    box = max(8, int(round(size * 0.8)))
+    inset = (size - box) // 2
+    edge_width = float(max(1, int(round(size / 20.0))))
+    glyphs = []
     for state in (0, 1, 2):
         bmp = Bitmap(size, size)
         g = Graphics.FromImage(bmp)
-        g.Clear(Color.Transparent)
-        g.Dispose()
+        try:
+            g.Clear(Color.Transparent)
+            g.SmoothingMode = qol_ui.SDD2.SmoothingMode.HighSpeed
+            rect = Rectangle(inset, inset, box - 1, box - 1)
+            fill = SolidBrush(qol_ui.color("accent") if state == 1 else qol_ui.color("field"))
+            edge = Pen(qol_ui.color("accent") if state else qol_ui.color("muted"), edge_width)
+            g.FillRectangle(fill, rect)
+            g.DrawRectangle(edge, rect)
+            fill.Dispose()
+            edge.Dispose()
+            g.SmoothingMode = qol_ui.SDD2.SmoothingMode.AntiAlias
+            if state == 1:
+                tick = Pen(qol_ui.color("bg"), float(max(2, int(round(size / 10.0)))))
+                x0, y0 = inset + box * 0.22, inset + box * 0.52
+                x1, y1 = inset + box * 0.42, inset + box * 0.72
+                x2, y2 = inset + box * 0.78, inset + box * 0.28
+                g.DrawLine(tick, float(x0), float(y0), float(x1), float(y1))
+                g.DrawLine(tick, float(x1), float(y1), float(x2), float(y2))
+                tick.Dispose()
+            elif state == 2:
+                pad = max(3, int(box * 0.28))
+                dot = SolidBrush(qol_ui.color("accent"))
+                g.FillRectangle(dot, inset + pad, inset + pad, box - 1 - pad * 2, box - 1 - pad * 2)
+                dot.Dispose()
+        finally:
+            g.Dispose()
+        glyphs.append(bmp)
+    return glyphs
+
+
+def make_state_images(size=20, glyphs=None):
+    """ImageList for the ListView state images, built from the checkbox glyphs."""
+    if not glyphs:
+        try:
+            glyphs = make_state_glyphs(size)
+        except Exception:
+            glyphs = []
+            checked_size = max(1, int(size))
+            for _state in (0, 1, 2):
+                blank = Bitmap(checked_size, checked_size)
+                painter = Graphics.FromImage(blank)
+                painter.Clear(Color.Transparent)
+                painter.Dispose()
+                glyphs.append(blank)
+    size = glyphs[0].Width
+    images = ImageList()
+    images.ImageSize = Size(size, size)
+    images.ColorDepth = ColorDepth.Depth32Bit
+    for bmp in glyphs:
         images.Images.Add(bmp)
     return images
 
@@ -360,7 +412,11 @@ class CheckList(object):
         lv.CheckBoxes = False
         lv.LabelEdit = False
         lv.OwnerDraw = True
-        lv.StateImageList = make_state_images()
+        try:
+            self.glyphs = make_state_glyphs()
+        except Exception:
+            self.glyphs = []
+        lv.StateImageList = make_state_images(glyphs=self.glyphs)
         lv.DrawSubItem += self._draw_subitem
         # Windows collapses a multi-selection to the clicked row before
         # MouseDown is raised, so remember what was selected before the click.
@@ -383,9 +439,16 @@ class CheckList(object):
             image_list = self.lv.StateImageList
             target_size = qol_ui.dpi_value(self.lv, 20)
             if image_list is not None and image_list.ImageSize.Width != target_size:
-                replacement = make_state_images(target_size)
+                old_glyphs = self.glyphs
+                self.glyphs = make_state_glyphs(target_size)
+                replacement = make_state_images(glyphs=self.glyphs)
                 self.lv.StateImageList = replacement
                 image_list.Dispose()
+                for bmp in old_glyphs:
+                    try:
+                        bmp.Dispose()
+                    except Exception:
+                        pass
                 self._reapply_states()
                 self.lv.Invalidate()
         except Exception:
@@ -424,14 +487,22 @@ class CheckList(object):
             size = 14
             x = event.Bounds.X + 6
             y = event.Bounds.Y + max(0, (event.Bounds.Height - size) // 2)
-            pen = Pen(Color.FromArgb(255, 166, 65), 2.0)
-            event.Graphics.DrawRectangle(pen, Rectangle(x, y, size, size))
+            orange = Color.FromArgb(255, 166, 65)
+            grey = Color.FromArgb(184, 184, 184)
+            box = Rectangle(x, y, size, size)
             if state == 1:
-                event.Graphics.DrawLine(pen, x + 3, y + 7, x + 6, y + 10)
-                event.Graphics.DrawLine(pen, x + 6, y + 10, x + 11, y + 4)
+                event.Graphics.FillRectangle(SolidBrush(orange), box)
+            else:
+                event.Graphics.FillRectangle(SolidBrush(Color.FromArgb(42, 42, 42)), box)
+            pen = Pen(orange if state else grey, 1.0)
+            event.Graphics.DrawRectangle(pen, box)
+            if state == 1:
+                tick = Pen(Color.FromArgb(22, 22, 22), 2.0)
+                event.Graphics.DrawLine(tick, x + 3, y + 7, x + 6, y + 10)
+                event.Graphics.DrawLine(tick, x + 6, y + 10, x + 11, y + 4)
+                tick.Dispose()
             elif state == 2:
-                event.Graphics.FillRectangle(SolidBrush(Color.FromArgb(255, 166, 65)),
-                                             x + 4, y + 4, size - 8, size - 8)
+                event.Graphics.FillRectangle(SolidBrush(orange), x + 4, y + 4, size - 8, size - 8)
             pen.Dispose()
         except Exception:
             pass
@@ -454,39 +525,14 @@ class CheckList(object):
                 state_index = (self.states[idx] if 0 <= idx < len(self.states)
                                else int(event.Item.StateImageIndex))
                 if state_index >= 0:
-                    icon_size = qol_ui.dpi_value(sender, 20)
+                    glyph = self.glyphs[min(state_index, len(self.glyphs) - 1)]
+                    icon_size = int(glyph.Width)
                     icon_x = event.Bounds.X + qol_ui.dpi_value(sender, 4)
                     image_y = event.Bounds.Y + max(0, (event.Bounds.Height - icon_size) // 2)
-                    box_inset = qol_ui.dpi_value(sender, 2)
-                    box_size = qol_ui.dpi_value(sender, 16)
-                    box_rect = Rectangle(icon_x + box_inset, image_y + box_inset,
-                                         box_size, box_size)
-                    checked_state = state_index
-                    event.Graphics.FillRectangle(SolidBrush(qol_ui.color("field")), box_rect)
-                    event.Graphics.DrawRectangle(
-                        Pen(qol_ui.color("accent") if checked_state else qol_ui.color("muted"),
-                            float(qol_ui.dpi_value(sender, 1.75))), box_rect)
-                    if checked_state == 1:
-                        tick = Pen(qol_ui.color("accent"), float(qol_ui.dpi_value(sender, 2.5)))
-                        event.Graphics.DrawLine(
-                            tick, box_rect.X + qol_ui.dpi_value(sender, 3),
-                            box_rect.Y + qol_ui.dpi_value(sender, 8),
-                            box_rect.X + qol_ui.dpi_value(sender, 7),
-                            box_rect.Y + qol_ui.dpi_value(sender, 12))
-                        event.Graphics.DrawLine(
-                            tick, box_rect.X + qol_ui.dpi_value(sender, 7),
-                            box_rect.Y + qol_ui.dpi_value(sender, 12),
-                            box_rect.X + qol_ui.dpi_value(sender, 14),
-                            box_rect.Y + qol_ui.dpi_value(sender, 5))
-                        tick.Dispose()
-                    elif checked_state == 2:
-                        inner = qol_ui.dpi_value(sender, 6)
-                        mark = qol_ui.dpi_value(sender, 4)
-                        event.Graphics.FillRectangle(
-                            SolidBrush(qol_ui.color("accent")),
-                            box_rect.X + inner, box_rect.Y + inner,
-                            box_rect.Width - mark * 2, box_rect.Height - mark * 2)
-                    text_left = event.Bounds.X + qol_ui.dpi_value(sender, 30)
+                    event.Graphics.PixelOffsetMode = qol_ui.SDD2.PixelOffsetMode.Default
+                    event.Graphics.InterpolationMode = qol_ui.SDD2.InterpolationMode.NearestNeighbor
+                    event.Graphics.DrawImage(glyph, icon_x, image_y, icon_size, icon_size)
+                    text_left = icon_x + icon_size + qol_ui.dpi_value(sender, 6)
             except Exception:
                 self._log_draw_error()
                 text_left = self._draw_plain_box(event)

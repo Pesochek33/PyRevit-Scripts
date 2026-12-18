@@ -25,6 +25,10 @@ $Owner = 'Pesochek33'
 $Repository = 'PyRevit-Scripts'
 $Branch = 'main'
 $ManagedFolders = @('QoL Tools.Tab', 'lib')
+# Sub-folders that are never deleted or overwritten. Revit keeps the font file
+# in lib\fonts open while it runs, so replacing it fails with "Access denied".
+# They are only copied from the repository when missing from the installation.
+$PreservedItems = @{ 'lib' = @('fonts') }
 $ButtonFolderName = 'Update QoL Tools.pushbutton'
 $RequiredFiles = @('bundle.yaml', 'script.py', 'icon.png', 'Update-QoL-Tools.ps1')
 
@@ -83,6 +87,36 @@ function Find-UpdaterButton([string]$TabRoot) {
     return $null
 }
 
+function Get-PreservedItems([string]$FolderName) {
+    if ($PreservedItems.ContainsKey($FolderName)) { return @($PreservedItems[$FolderName]) }
+    return @()
+}
+
+# Removes everything inside a folder except the preserved items.
+function Clear-ManagedFolder([string]$Path, [string[]]$Keep) {
+    if (!(Test-Path -LiteralPath $Path -PathType Container)) { return }
+    Get-ChildItem -LiteralPath $Path -Force |
+        Where-Object { $Keep -notcontains $_.Name } |
+        ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force }
+}
+
+# Copies a folder's contents. Preserved items are skipped (backup) or only
+# copied when missing from the destination (install / restore).
+function Copy-ManagedFolder([string]$Source, [string]$Destination, [string[]]$Preserved, [bool]$CopyPreservedIfMissing) {
+    if (!(Test-Path -LiteralPath $Destination -PathType Container)) {
+        New-Item -ItemType Directory -Path $Destination -Force | Out-Null
+    }
+    foreach ($Item in Get-ChildItem -LiteralPath $Source -Force) {
+        if ($Preserved -contains $Item.Name) {
+            if ($CopyPreservedIfMissing -and !(Test-Path -LiteralPath (Join-Path $Destination $Item.Name))) {
+                Copy-Item -LiteralPath $Item.FullName -Destination $Destination -Recurse -Force
+            }
+            continue
+        }
+        Copy-Item -LiteralPath $Item.FullName -Destination $Destination -Recurse -Force
+    }
+}
+
 function Restore-PreviousFiles {
     param(
         [string]$DestinationRoot,
@@ -92,14 +126,13 @@ function Restore-PreviousFiles {
 
     foreach ($FolderName in $ManagedFolders) {
         $Destination = Join-Path $DestinationRoot $FolderName
-        if (Test-Path -LiteralPath $Destination) {
-            Remove-Item -LiteralPath $Destination -Recurse -Force
-        }
+        $Keep = Get-PreservedItems $FolderName
+        Clear-ManagedFolder $Destination $Keep
 
         if ($OriginalState.ContainsKey($FolderName) -and $OriginalState[$FolderName]) {
             $Backup = Join-Path $BackupDirectory $FolderName
             if (Test-Path -LiteralPath $Backup -PathType Container) {
-                Copy-Item -LiteralPath $Backup -Destination $Destination -Recurse -Force
+                Copy-ManagedFolder $Backup $Destination $Keep $false
             }
         }
     }
@@ -171,7 +204,7 @@ try {
         $Destination = Join-Path $ExtensionRoot $FolderName
         $HadOriginal[$FolderName] = Test-Path -LiteralPath $Destination -PathType Container
         if ($HadOriginal[$FolderName]) {
-            Copy-Item -LiteralPath $Destination -Destination (Join-Path $BackupRoot $FolderName) -Recurse -Force
+            Copy-ManagedFolder $Destination (Join-Path $BackupRoot $FolderName) (Get-PreservedItems $FolderName) $false
         }
     }
 
@@ -181,10 +214,9 @@ try {
 
     foreach ($FolderName in $ManagedFolders) {
         $Destination = Join-Path $ExtensionRoot $FolderName
-        if (Test-Path -LiteralPath $Destination) {
-            Remove-Item -LiteralPath $Destination -Recurse -Force
-        }
-        Copy-Item -LiteralPath (Join-Path $RepoRoot.FullName $FolderName) -Destination $Destination -Recurse -Force
+        $Keep = Get-PreservedItems $FolderName
+        Clear-ManagedFolder $Destination $Keep
+        Copy-ManagedFolder (Join-Path $RepoRoot.FullName $FolderName) $Destination $Keep $true
     }
 
     # Confirm the installed updater component exists at its repository-defined location.

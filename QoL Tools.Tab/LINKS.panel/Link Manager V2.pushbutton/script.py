@@ -401,6 +401,42 @@ class CheckList(object):
         except Exception:
             pass
 
+    def _log_draw_error(self):
+        """Write the first tick-drawing error to a file instead of hiding it."""
+        if getattr(self, "_draw_error_logged", False):
+            return
+        self._draw_error_logged = True
+        try:
+            folder = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "QoLTools")
+            if not os.path.isdir(folder):
+                os.makedirs(folder)
+            with open(os.path.join(folder, "checklist_draw_error.txt"), "w") as handle:
+                handle.write(traceback.format_exc())
+        except Exception:
+            pass
+
+    def _draw_plain_box(self, event):
+        """Fallback tick box with fixed pixel sizes; returns the text start x."""
+        text_left = event.Bounds.X + 28
+        try:
+            idx = event.Item.Index
+            state = self.states[idx] if 0 <= idx < len(self.states) else 0
+            size = 14
+            x = event.Bounds.X + 6
+            y = event.Bounds.Y + max(0, (event.Bounds.Height - size) // 2)
+            pen = Pen(Color.FromArgb(255, 166, 65), 2.0)
+            event.Graphics.DrawRectangle(pen, Rectangle(x, y, size, size))
+            if state == 1:
+                event.Graphics.DrawLine(pen, x + 3, y + 7, x + 6, y + 10)
+                event.Graphics.DrawLine(pen, x + 6, y + 10, x + 11, y + 4)
+            elif state == 2:
+                event.Graphics.FillRectangle(SolidBrush(Color.FromArgb(255, 166, 65)),
+                                             x + 4, y + 4, size - 8, size - 8)
+            pen.Dispose()
+        except Exception:
+            pass
+        return text_left
+
     def _draw_subitem(self, sender, event):
         """Draw checklist rows with Graphite surfaces and orange selection."""
         qol_ui.set_graphics_quality(event.Graphics, False)
@@ -452,7 +488,8 @@ class CheckList(object):
                             box_rect.Width - mark * 2, box_rect.Height - mark * 2)
                     text_left = event.Bounds.X + qol_ui.dpi_value(sender, 30)
             except Exception:
-                pass
+                self._log_draw_error()
+                text_left = self._draw_plain_box(event)
 
         text_bounds = Rectangle(
             text_left, event.Bounds.Y + 1,

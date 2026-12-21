@@ -406,12 +406,53 @@ def calculate_title_target(box, label, anchor, gap):
 
 
 
+def get_sheet_frames(sheet):
+    """Candidate sheet frames {name: {left, right, bottom, top}} in sheet
+    coordinates (feet). The title block is listed first: sheet.Outline is not
+    always the frame that is drawn on the sheet."""
+    frames = {}
+    try:
+        best = None
+        collector = (DB.FilteredElementCollector(doc, sheet.Id)
+                     .OfCategory(DB.BuiltInCategory.OST_TitleBlocks)
+                     .WhereElementIsNotElementType())
+        for title_block in collector:
+            box = title_block.get_BoundingBox(sheet)
+            if box is None:
+                continue
+            width = float(box.Max.X - box.Min.X)
+            height = float(box.Max.Y - box.Min.Y)
+            if width <= 0 or height <= 0:
+                continue
+            if best is None or width * height > best[0]:
+                best = (width * height, {"left": float(box.Min.X), "right": float(box.Max.X),
+                                         "bottom": float(box.Min.Y), "top": float(box.Max.Y)})
+        if best is not None:
+            frames["Title block"] = best[1]
+    except Exception:
+        pass
+    try:
+        outline = sheet.Outline
+        frames["Sheet outline (Revit)"] = {
+            "left": float(outline.Min.U), "right": float(outline.Max.U),
+            "bottom": float(outline.Min.V), "top": float(outline.Max.V)}
+    except Exception:
+        pass
+    return frames
+
+
 def ask_settings(sheet, items):
     """Settings dialog with live preview. Returns (settings, ordered items,
     planned centres) or None."""
     count = len(items)
     columns = int(math.ceil(math.sqrt(count)))
     result = {}
+    frames = get_sheet_frames(sheet)
+    if not frames:
+        frames["Selected views"] = {
+            "left": min(i["box"]["left"] for i in items), "right": max(i["box"]["right"] for i in items),
+            "bottom": min(i["box"]["bottom"] for i in items), "top": max(i["box"]["top"] for i in items)}
+    frame_names = list(frames.keys())
 
     form = WF.Form()
     form.Text = "Viewport Aligner - " + sheet.SheetNumber
@@ -478,8 +519,8 @@ def ask_settings(sheet, items):
     middle = text(anchor_panel, "VIEW", 162, 66, 64, 24)
     middle.TextAlign = SD.ContentAlignment.MiddleCenter
 
-    text(form, "Preview", 424, 14, 90)
-    text(form, "Wheel: zoom  |  Left-drag: pan", 520, 15, 260, muted=True)
+    text(form, "Preview", 424, 14, 50)
+    text(form, "Drag views to move  |  Wheel: zoom  |  Drag empty: pan", 478, 15, 322, muted=True)
 
     preview = WF.PictureBox()
     preview.Location = SD.Point(424, 40)
@@ -493,18 +534,36 @@ def ask_settings(sheet, items):
         "zoom": 1.0,
         "offset_x": 0.0,
         "offset_y": 0.0,
-        "dragging": False,
+        "mode": None,          # None | "pan" | "move" (dragging the sorted views)
+        "frozen": None,        # preview bounds kept fixed while moving the views
+        "start_x": 0,
+        "start_y": 0,
+        "start_box": None,
         "last_x": 0,
         "last_y": 0
     }
+    # Where the sorted block should sit on the sheet: None = keep the natural
+    # anchor of the arrangement, otherwise the (x, y) centre of the block in
+    # sheet feet. Set by dragging in the preview.
+    place = {"center": None}
+    # Geometry of the last paint, used to hit-test and convert mouse movement.
+    view_state = {"rects": [], "scale": 1.0, "box": None, "bounds": None}
+
+    reset_position_button = WF.Button()
+    reset_position_button.Text = "Reset position"
+    reset_position_button.Location = SD.Point(804, 10)
+    reset_position_button.Size = SD.Size(94, 26)
+    form.Controls.Add(reset_position_button)
 
     reset_preview_button = WF.Button()
     reset_preview_button.Text = "Reset view"
-    reset_preview_button.Location = SD.Point(900, 10)
-    reset_preview_button.Size = SD.Size(110, 26)
+    reset_preview_button.Location = SD.Point(902, 10)
+    reset_preview_button.Size = SD.Size(108, 26)
     form.Controls.Add(reset_preview_button)
 
-    warning = text(form, "", 424, 596, 340, 40, muted=True)
+    warning = text(form, "", 424, 596, 360, 40, muted=True)
+    text(form, "Sheet frame", 22, 604, 140)
+    frame_box = combo(600, frame_names)
 
     controls = {}
 
@@ -530,6 +589,8 @@ def ask_settings(sheet, items):
         centres = qol_layout.plan(
             ordered, settings["layout"], settings["h_gap"] / 304.8,
             settings["v_gap"] / 304.8, columns_now)
+        if place["center"] is not None:
+            centres = qol_layout.move_block_to(ordered, centres, place["center"])
         return ordered, centres
 
     def refresh(sender=None, args=None):
@@ -590,14 +651,18 @@ def ask_settings(sheet, items):
                        "bottom": bottom, "top": bottom + label["height"]}
             shapes.append((item, box, tag))
 
-        outline = sheet.Outline
-        paper = {"left": outline.Min.U, "right": outline.Max.U,
-                 "bottom": outline.Min.V, "top": outline.Max.V}
+        frame_name = str(frame_box.SelectedItem)
+        paper = frames.get(frame_name) or frames[frame_names[0]]
         everything = [paper] + [s[1] for s in shapes] + [s[2] for s in shapes if s[2]]
         low_x = min(b["left"] for b in everything)
         high_x = max(b["right"] for b in everything)
         low_y = min(b["bottom"] for b in everything)
         high_y = max(b["top"] for b in everything)
+
+        view_state["bounds"] = (low_x, high_x, low_y, high_y)
+        if preview_nav["mode"] == "move" and preview_nav["frozen"] is not None:
+            # keep the picture still while the views are dragged
+            low_x, high_x, low_y, high_y = preview_nav["frozen"]
 
         # First calculate the original fit-to-preview transform. Navigation
         # is then applied on top of that transform.
@@ -618,8 +683,11 @@ def ask_settings(sheet, items):
                 max(2, int((b["right"] - b["left"]) * scale)),
                 max(2, int((b["top"] - b["bottom"]) * scale)))
 
+        frame_rect = rect(paper)
         g.DrawRectangle(SD.Pen(qol_ui.color("muted"),
-                                float(qol_ui.dpi_value(preview, 1.75))), rect(paper))
+                                float(qol_ui.dpi_value(preview, 1.75))), frame_rect)
+        g.DrawString(frame_name, qol_ui.font(8.0), SD.SolidBrush(qol_ui.color("muted")),
+                     frame_rect.X + 4, frame_rect.Y + 3)
         centred = SD.StringFormat()
         centred.Alignment = SD.StringAlignment.Center
         centred.LineAlignment = SD.StringAlignment.Center
@@ -638,11 +706,40 @@ def ask_settings(sheet, items):
             if tag is not None:
                 g.FillRectangle(SD.SolidBrush(qol_ui.color("muted")), rect(tag))
 
+        # Sheet centre lines: dashed, orange and solid while the sorted views
+        # (centre or an edge) sit on them.
+        block = qol_layout.block_bounds(ordered, centres)
+        tolerance = 0.75 / max(scale, 1e-9)
+        frame_cx = (paper["left"] + paper["right"]) / 2.0
+        frame_cy = (paper["bottom"] + paper["top"]) / 2.0
+        on_x = any(abs(v - frame_cx) <= tolerance for v in (
+            block["left"], block["right"], (block["left"] + block["right"]) / 2.0))
+        on_y = any(abs(v - frame_cy) <= tolerance for v in (
+            block["bottom"], block["top"], (block["bottom"] + block["top"]) / 2.0))
+        line_x = int(shift_x + (frame_cx - low_x) * scale)
+        line_y = int(shift_y + (high_y - frame_cy) * scale)
+        reach = qol_ui.dpi_value(preview, 8)
+        for hot, is_vertical in ((on_x, True), (on_y, False)):
+            guide = SD.Pen(qol_ui.color("accent") if hot else qol_ui.color("muted"),
+                           float(qol_ui.dpi_value(preview, 1.5 if hot else 1)))
+            guide.DashStyle = (qol_ui.SDD2.DashStyle.Solid if hot
+                               else qol_ui.SDD2.DashStyle.Dash)
+            if is_vertical:
+                g.DrawLine(guide, line_x, frame_rect.Y - reach, line_x, frame_rect.Bottom + reach)
+            else:
+                g.DrawLine(guide, frame_rect.X - reach, line_y, frame_rect.Right + reach, line_y)
+            guide.Dispose()
+
+        view_state["rects"] = [rect(s[1]) for s in shapes]
+        view_state["scale"] = scale
+        view_state["box"] = block
+
         outside = [s for s in shapes if s[1]["left"] < paper["left"]
                    or s[1]["right"] > paper["right"] or s[1]["bottom"] < paper["bottom"]
                    or s[1]["top"] > paper["top"]]
         message = ("{} view(s) would extend past the sheet edge.".format(len(outside))
                    if outside else "Grey bars show where the view titles will be.")
+        message += "\nCtrl while dragging = no snapping to the sheet centre lines."
         if warning.Text != message:
             warning.Text = message
 
@@ -654,16 +751,46 @@ def ask_settings(sheet, items):
         except:
             pass
 
+    def over_view(x, y):
+        return any(r.Contains(x, y) for r in view_state["rects"])
+
     def preview_mouse_down(sender, args):
-        if args.Button == WF.MouseButtons.Left:
-            preview_nav["dragging"] = True
-            preview_nav["last_x"] = args.X
-            preview_nav["last_y"] = args.Y
-            preview.Capture = True
-            preview.Cursor = WF.Cursors.SizeAll
+        buttons = (WF.MouseButtons.Left, WF.MouseButtons.Middle, WF.MouseButtons.Right)
+        if args.Button not in buttons:
+            return
+        preview_nav["last_x"] = args.X
+        preview_nav["last_y"] = args.Y
+        preview.Capture = True
+        preview.Cursor = WF.Cursors.SizeAll
+        if (args.Button == WF.MouseButtons.Left and view_state["box"] is not None
+                and over_view(args.X, args.Y)):
+            # left-drag on a view moves the whole sorted block
+            preview_nav["mode"] = "move"
+            preview_nav["start_x"] = args.X
+            preview_nav["start_y"] = args.Y
+            preview_nav["start_box"] = dict(view_state["box"])
+            preview_nav["frozen"] = view_state["bounds"]
+        else:
+            preview_nav["mode"] = "pan"
 
     def preview_mouse_move(sender, args):
-        if not preview_nav["dragging"]:
+        mode = preview_nav["mode"]
+        if mode == "move":
+            scale = max(view_state["scale"], 1e-9)
+            dx = (args.X - preview_nav["start_x"]) / scale
+            dy = -(args.Y - preview_nav["start_y"]) / scale
+            start = preview_nav["start_box"]
+            if (int(WF.Control.ModifierKeys) & int(WF.Keys.Control)) == 0:
+                frame = frames.get(str(frame_box.SelectedItem)) or frames[frame_names[0]]
+                dx, dy = qol_layout.snap_to_centerlines(
+                    start, dx, dy, frame, qol_ui.dpi_value(preview, 8) / scale)
+            place["center"] = ((start["left"] + start["right"]) / 2.0 + dx,
+                               (start["bottom"] + start["top"]) / 2.0 + dy)
+            preview.Invalidate()
+            return
+        if mode != "pan":
+            preview.Cursor = (WF.Cursors.Hand if over_view(args.X, args.Y)
+                              else WF.Cursors.Default)
             return
         dx = args.X - preview_nav["last_x"]
         dy = args.Y - preview_nav["last_y"]
@@ -674,10 +801,13 @@ def ask_settings(sheet, items):
         preview.Invalidate()
 
     def preview_mouse_up(sender, args):
-        if args.Button == WF.MouseButtons.Left:
-            preview_nav["dragging"] = False
-            preview.Capture = False
-            preview.Cursor = WF.Cursors.Default
+        if preview_nav["mode"] is None:
+            return
+        preview_nav["mode"] = None
+        preview_nav["frozen"] = None
+        preview.Capture = False
+        preview.Cursor = WF.Cursors.Default
+        preview.Invalidate()
 
     def preview_mouse_wheel(sender, args):
         old_zoom = preview_nav["zoom"]
@@ -702,9 +832,14 @@ def ask_settings(sheet, items):
         preview_nav["zoom"] = 1.0
         preview_nav["offset_x"] = 0.0
         preview_nav["offset_y"] = 0.0
-        preview_nav["dragging"] = False
+        preview_nav["mode"] = None
+        preview_nav["frozen"] = None
         preview.Capture = False
         preview.Cursor = WF.Cursors.Default
+        preview.Invalidate()
+
+    def reset_position(sender=None, args=None):
+        place["center"] = None
         preview.Invalidate()
 
     preview.Paint += paint
@@ -714,6 +849,8 @@ def ask_settings(sheet, items):
     preview.MouseUp += preview_mouse_up
     preview.MouseWheel += preview_mouse_wheel
     reset_preview_button.Click += reset_preview
+    reset_position_button.Click += reset_position
+    frame_box.SelectedIndexChanged += refresh
 
     layout_box.SelectedIndexChanged += refresh
     sort_box.SelectedIndexChanged += refresh

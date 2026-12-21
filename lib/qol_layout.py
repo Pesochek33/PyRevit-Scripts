@@ -58,3 +58,40 @@ def plan(items, layout, h_gap, v_gap, columns=1):
             y = top - sum(heights[:row]) - v_gap * row - heights[row] / 2.0
             result.append((x, y))
     return result
+
+
+def block_bounds(items, centres):
+    """Bounding box (left, right, bottom, top) of items placed at `centres`.
+    items need width and height."""
+    return {
+        "left": min(x - i["width"] / 2.0 for i, (x, y) in zip(items, centres)),
+        "right": max(x + i["width"] / 2.0 for i, (x, y) in zip(items, centres)),
+        "bottom": min(y - i["height"] / 2.0 for i, (x, y) in zip(items, centres)),
+        "top": max(y + i["height"] / 2.0 for i, (x, y) in zip(items, centres)),
+    }
+
+
+def move_block_to(items, centres, center):
+    """Shift every centre so the block's bounding-box centre lands on `center` (x, y)."""
+    if not centres:
+        return centres
+    box = block_bounds(items, centres)
+    dx = center[0] - (box["left"] + box["right"]) / 2.0
+    dy = center[1] - (box["bottom"] + box["top"]) / 2.0
+    return [(x + dx, y + dy) for x, y in centres]
+
+
+def snap_to_centerlines(box, dx, dy, frame, threshold):
+    """Snap a block that is being moved by (dx, dy) to the frame's vertical and
+    horizontal centre lines.
+
+    box and frame hold left/right/bottom/top. The block's centre or either
+    edge may land on a line; the closest one within `threshold` wins (the
+    centre on a tie). Returns the corrected (dx, dy)."""
+    def pull(low, high, target):
+        best = min((target - (low + high) / 2.0, target - low, target - high), key=abs)
+        return best if abs(best) <= threshold else 0.0
+
+    dx += pull(box["left"] + dx, box["right"] + dx, (frame["left"] + frame["right"]) / 2.0)
+    dy += pull(box["bottom"] + dy, box["top"] + dy, (frame["bottom"] + frame["top"]) / 2.0)
+    return dx, dy

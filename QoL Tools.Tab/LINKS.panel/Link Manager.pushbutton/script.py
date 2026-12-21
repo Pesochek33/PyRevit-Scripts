@@ -1241,8 +1241,10 @@ class ViewSelectList(object):
 
 # ---------------------------------------------------------------------
 # State (everything is queued until Apply)
-# pending[viewKey][linkKey] = (linkTypeId, visible)
-# pending_link_views[viewKey][linkKey] = (linkTypeId, mode, linkedViewId)
+# pending[viewKey][linkTypeId] = (linkTypeId, visible)
+# pending_inst[viewKey][instanceId] = (linkTypeKey, visible)
+# pending_link_views[viewKey][targetElementId] = (targetElementId, mode, linkedViewId)
+# targetElementId may identify either a RevitLinkType or a RevitLinkInstance.
 # copy_ops = [ {source_key, link_keys, target_keys, transfer_linked, copy_hidden, text} ]
 # ---------------------------------------------------------------------
 pending = {}
@@ -1352,7 +1354,7 @@ RX = 430       # right-hand panel x
 RW = 790       # right-hand panel width
 
 label(tab_vis, "Select views on the left (Ctrl/Shift-click). Tick box = link visible in them (mixed = differs). "
-               "Click a link NAME to choose its linked view.", RX, 8, RW, 20, gray=True)
+               "Expand a link to select an instance for independent graphics settings.", RX, 8, RW, 20, gray=True)
 show_hidden_links_checkbox = check_box(tab_vis, "Show links hidden in ALL target views", RX, 32, checked=True)
 filter_label = label(tab_vis, "Filter links:", RX + 470, 35, 70, 18)
 link_filter = add(tab_vis, TextBox(), RX + 540, 31, 250, 24)
@@ -1430,28 +1432,58 @@ def queue_instance_visibility(view_key, link_key, inst_key, visible):
     pending_inst.setdefault(view_key, {})[inst_key] = (link_key, bool(visible))
 
 
-def get_current_link_view_setting(view, record):
+def get_current_link_view_setting(view, target_id, inherited_type_id=None):
+    """Read a type or instance setting. An instance without explicit settings inherits its type."""
+    settings = None
     try:
-        settings = view.GetLinkOverrides(record["id"])
-        if settings is not None and settings.LinkVisibilityType == LinkVisibility.ByLinkView:
-            return ("ByLinkView", settings.LinkedViewId)
+        settings = view.GetLinkOverrides(target_id)
     except Exception:
-        pass
-    return ("ByHostView", ElementId.InvalidElementId)
+        settings = None
+
+    # Revit returns None when a RevitLinkInstance has no instance-level override.
+    # In that case its effective setting is inherited from the associated type.
+    if settings is None and inherited_type_id is not None:
+        try:
+            if element_id_value(target_id) != element_id_value(inherited_type_id):
+                settings = view.GetLinkOverrides(inherited_type_id)
+        except Exception:
+            settings = None
+
+    if settings is None:
+        return ("ByHostView", ElementId.InvalidElementId)
+    try:
+        mode = enum_text(settings.LinkVisibilityType)
+    except Exception:
+        mode = "ByHostView"
+    try:
+        linked_view_id = settings.LinkedViewId
+    except Exception:
+        linked_view_id = ElementId.InvalidElementId
+    return (mode, linked_view_id)
 
 
-def get_desired_link_view_setting(view, link_key, record):
+def get_desired_link_view_setting(view, target_key, target_id, record):
     queued = pending_link_views.get(element_id_value(view.Id), {})
-    if link_key in queued:
-        return (queued[link_key][1], queued[link_key][2])
-    return get_current_link_view_setting(view, record)
+    if target_key in queued:
+        queued_state = queued[target_key]
+        if queued_state[1] == "InheritFromType":
+            type_key = element_id_value(record["id"])
+            if type_key in queued:
+                type_state = queued[type_key]
+                return (type_state[1], type_state[2])
+            return get_current_link_view_setting(view, target_id, record["id"])
+        return (queued_state[1], queued_state[2])
+    return get_current_link_view_setting(view, target_id, record["id"])
 
 
-def link_view_suffix(record, views):
-    """Short text with the current / queued source-view setting across the target views."""
+def link_view_suffix(record, views, target_id=None):
+    """Short text with the current / queued setting for this type or instance."""
     if not record.get("linked_views") and not record.get("linked_doc"):
         return ""
-    states = [get_desired_link_view_setting(v, record["key"], record) for v in views]
+    if target_id is None:
+        target_id = record["id"]
+    target_key = element_id_value(target_id)
+    states = [get_desired_link_view_setting(v, target_key, target_id, record) for v in views]
     if not states:
         return ""
     if all(st[0] == "ByHostView" for st in states):
@@ -1462,15 +1494,47 @@ def link_view_suffix(record, views):
         name = next((v.Name for v in record.get("linked_views", [])
                      if element_id_value(v.Id) == element_id_value(first[1])), "linked view")
         return "   ->  Linked view: {}".format(name)
+    if all(st[0] == "Custom" for st in states):
+        return "   ->  Custom"
     return "   ->  mixed source views"
 
 
-def selected_link_keys():
-    keys = []
-    for i in link_list.selected_indices():
-        if 0 <= i < len(current_link_keys) and current_link_keys[i] not in keys:
-            keys.append(current_link_keys[i])
-    return keys
+def selected_link_targets():
+    """Return unique selected targets, preserving type-vs-instance identity."""
+    targets = []
+    seen = set()
+    for index in link_list.selected_indices():
+        if index < 0 or index >= len(current_rows):
+            continue
+        row = current_rows[index]
+        record = link_record_by_key.get(row["link_key"])
+        if record is None:
+            continue
+
+        if row["kind"] == "instance":
+            instance = instance_by_key.get(row["inst_key"])
+            if instance is None:
+                continue
+            target_id = instance.Id
+            target_kind = "instance"
+            target_label = "instance {}".format(row["inst_key"])
+        else:
+            target_id = record["id"]
+            target_kind = "type"
+            target_label = "link type"
+
+        target_key = element_id_value(target_id)
+        if target_key in seen:
+            continue
+        seen.add(target_key)
+        targets.append({
+            "key": target_key,
+            "id": target_id,
+            "kind": target_kind,
+            "label": target_label,
+            "record": record
+        })
+    return targets
 
 
 def selected_row_ids():
@@ -1481,15 +1545,24 @@ def selected_row_ids():
 def load_link_view_control():
     link_view_combo.Items.Clear()
     current_link_view_choices[:] = []
-    keys = selected_link_keys()
-    if not keys:
+    targets = selected_link_targets()
+    if not targets:
         link_view_combo.Enabled = False
         set_link_view_button.Enabled = False
-        link_view_combo.Items.Add("Select one or more link rows above first")
+        reset_instance_override_button.Enabled = False
+        link_view_combo.Items.Add("Select one or more link / instance rows above first")
         link_view_combo.SelectedIndex = 0
         return
-    record = link_record_by_key.get(keys[0])
+    reset_instance_override_button.Enabled = all(target["kind"] == "instance" for target in targets)
+    record = targets[0]["record"]
     if record is None:
+        link_view_combo.Enabled = False
+        set_link_view_button.Enabled = False
+        return
+    selected_link_types = set(target["record"]["key"] for target in targets)
+    if len(selected_link_types) > 1:
+        link_view_combo.Items.Add("Select rows from one linked RVT at a time")
+        link_view_combo.SelectedIndex = 0
         link_view_combo.Enabled = False
         set_link_view_button.Enabled = False
         return
@@ -1520,7 +1593,8 @@ def load_link_view_control():
         current_link_view_choices.append((None, None))
     link_view_combo.Enabled = True
     set_link_view_button.Enabled = True
-    states = [get_desired_link_view_setting(v, keys[0], record) for v in vis_views()]
+    states = [get_desired_link_view_setting(v, target["key"], target["id"], target["record"])
+              for target in targets for v in vis_views()]
     if states and all(s[0] == "ByHostView" for s in states):
         link_view_combo.SelectedIndex = 0
     elif states and all(s[0] == "ByLinkView"
@@ -1563,17 +1637,20 @@ def load_links_for_views(*_ignored, **options):
             hidden_filtered += 1
             continue
         instances = sorted(record["instances"], key=lambda i: element_id_value(i.Id))
-        is_group = len(instances) > 1
-        expanded = is_group and link_key in expanded_links
+        # Always expose the child instance row, even when only one placement exists.
+        # Otherwise a single-instance link could never receive an instance-level override.
+        has_instances = bool(instances)
+        expanded = has_instances and link_key in expanded_links
         entries.append((record["display"] + link_view_suffix(record, views), state, 0,
-                        expanded if is_group else None))
-        current_rows.append({"kind": "parent" if is_group else "link", "link_key": link_key,
+                        expanded if has_instances else None))
+        current_rows.append({"kind": "parent" if has_instances else "link", "link_key": link_key,
                              "inst_key": None, "expanded": expanded, "id": ("L", link_key)})
         current_link_keys.append(link_key)
         if expanded:
             for number, instance in enumerate(instances, 1):
                 inst_key = element_id_value(instance.Id)
-                entries.append((get_instance_display_name(instance, number),
+                entries.append((get_instance_display_name(instance, number)
+                                + link_view_suffix(record, views, instance.Id),
                                 instance_row_state(views, instance, link_key), 1, None))
                 current_rows.append({"kind": "instance", "link_key": link_key,
                                      "inst_key": inst_key, "expanded": False, "id": ("I", inst_key)})
@@ -1589,7 +1666,7 @@ def load_links_for_views(*_ignored, **options):
                              "tick 'Show links hidden in ALL target views' to list them.")
     else:
         status_label.Text = ("{} target view(s). {} link(s) hidden everywhere, {} excluded by the filter. "
-                             "Select link rows (Ctrl/Shift) to choose By Host View or a linked-model view."
+                             "Select a parent link or an individual instance row to set its linked view."
                              .format(len(views), hidden_filtered, text_filtered))
     if templated:
         status_label.Text += "  Note: {} target view(s) have a view template; it may block link settings.".format(
@@ -1681,30 +1758,55 @@ def on_link_expand(index):
 link_list = CheckList(tab_vis, RX, 62, RW, 330, AnchorStyles.Top | AnchorStyles.Left, on_link_toggled,
                       toggle_on_text=False, on_expand=on_link_expand)
 
-label_src = label(tab_vis, "Use this view from the linked RVT (source view) for the selected link row(s):",
+label_src = label(tab_vis, "Use this view from the linked RVT (source view) for the selected link / instance row(s):",
                   RX, 402, 700, 20, bold=True)
 lbl_link_view_search = label(tab_vis, "Search linked views (all words, any order):", RX, 426, 500, 18)
 link_view_search = add(tab_vis, TextBox(), RX, 446, RW, 24)
-link_view_combo = add(tab_vis, ComboBox(), RX, 476, 560, 26)
+link_view_combo = add(tab_vis, ComboBox(), RX, 476, 390, 26)
 link_view_combo.DropDownStyle = ComboBoxStyle.DropDownList
-set_link_view_button = button(tab_vis, "Set for target views", RX + 570, 474, 220, 28)
+reset_instance_override_button = button(tab_vis, "Inherit from type", RX + 400, 474, 180, 28)
+reset_instance_override_button.Enabled = False
+set_link_view_button = button(tab_vis, "Set for target views", RX + 590, 474, 200, 28)
 show_all_button = button(tab_vis, "Show All", RX, 520, 90, 30)
 hide_all_button = button(tab_vis, "Hide All", RX + 98, 520, 90, 30)
 keep_checked_button = button(tab_vis, "Keep Ticked Only", RX + 196, 520, 140, 30)
 reset_view_button = button(tab_vis, "Reset queued changes", RX + 344, 520, 170, 30)
-tip_vis = label(tab_vis, "Tip: only the CHECKBOX ticks a link; clicking its name selects the row (Ctrl/Shift for several), "
-               "and a checkbox change applies to all selected rows. Links placed several times show an arrow: "
-               "collapsed = all instances, expanded = only the selected instances.",
+tip_vis = label(tab_vis, "Tip: only the CHECKBOX ticks visibility; clicking a name selects the row (Ctrl/Shift for several). "
+               "The linked-view control applies to the selected parent link type or individual instance rows. "
+               "Use Inherit from type to remove an instance override and follow its parent link type.",
       RX, 566, RW, 40, gray=True)
+
+
+def on_reset_instance_link_overrides(sender, args):
+    views = vis_views()
+    targets = selected_link_targets()
+    if not views:
+        return
+    if not targets or any(target["kind"] != "instance" for target in targets):
+        status_label.Text = "Select only individual instance rows to restore their link-type settings."
+        return
+    for target in targets:
+        for view in views:
+            pending_link_views.setdefault(element_id_value(view.Id), {})[target["key"]] = (
+                target["id"], "InheritFromType", None)
+    load_links_for_views()
+    status_label.Text = ("Pending: {} instance override(s) will inherit from their link type in {} view(s). "
+                         "Click Apply Changes to commit.".format(len(targets), len(views)))
+    refresh_pending_label()
+    refresh_view_colors()
 
 
 def on_set_link_view(sender, args):
     views = vis_views()
     if not views:
         return
-    keys = selected_link_keys()
-    if not keys:
-        status_label.Text = "Select one or more link rows before assigning a linked-model view."
+    targets = selected_link_targets()
+    if not targets:
+        status_label.Text = "Select one or more link / instance rows before assigning a linked-model view."
+        return
+    selected_link_types = set(target["record"]["key"] for target in targets)
+    if len(selected_link_types) > 1:
+        status_label.Text = "Select rows from one linked RVT at a time when assigning its linked view."
         return
     choice_index = link_view_combo.SelectedIndex
     if choice_index < 0 or choice_index >= len(current_link_view_choices):
@@ -1713,16 +1815,21 @@ def on_set_link_view(sender, args):
     if mode is None:
         status_label.Text = "Choose By Host View or a specific linked-model view."
         return
-    for link_key in keys:
-        record = link_record_by_key.get(link_key)
-        if record is None:
-            continue
+    for target in targets:
         for view in views:
-            pending_link_views.setdefault(element_id_value(view.Id), {})[link_key] = (
-                record["id"], mode, linked_view_id)
+            pending_link_views.setdefault(element_id_value(view.Id), {})[target["key"]] = (
+                target["id"], mode, linked_view_id)
     load_links_for_views()      # refresh the "->" source-view text, keeps the selection
-    status_label.Text = "Pending: {} link(s) will use {} in {} view(s). Click Apply Changes to commit.".format(
-        len(keys), "By Host View" if mode == "ByHostView" else "the chosen linked view", len(views))
+    type_count = sum(1 for target in targets if target["kind"] == "type")
+    instance_count = sum(1 for target in targets if target["kind"] == "instance")
+    target_parts = []
+    if type_count:
+        target_parts.append("{} link type(s)".format(type_count))
+    if instance_count:
+        target_parts.append("{} instance(s)".format(instance_count))
+    status_label.Text = "Pending: {} will use {} in {} view(s). Click Apply Changes to commit.".format(
+        " and ".join(target_parts),
+        "By Host View" if mode == "ByHostView" else "the chosen linked view", len(views))
     refresh_pending_label()
     refresh_view_colors()
 
@@ -1807,6 +1914,26 @@ def settings_summary(source_view, link_record):
         lines.append("Linked view: {}".format(get_linked_view_name(link_record, settings.LinkedViewId)))
     except Exception:
         pass
+    explicit_instance_overrides = []
+    for instance in link_record.get("instances", []):
+        try:
+            instance_settings = source_view.GetLinkOverrides(instance.Id)
+            if instance_settings is not None:
+                explicit_instance_overrides.append((instance, instance_settings))
+        except Exception:
+            pass
+    if explicit_instance_overrides:
+        lines.append("Explicit per-instance overrides:")
+        for instance, instance_settings in explicit_instance_overrides:
+            try:
+                instance_mode = enum_text(instance_settings.LinkVisibilityType)
+                instance_view = get_linked_view_name(link_record, instance_settings.LinkedViewId)
+                lines.append("  Instance {}: {} ({})".format(
+                    element_id_value(instance.Id), instance_mode, instance_view))
+            except Exception:
+                lines.append("  Instance {}: explicit override".format(element_id_value(instance.Id)))
+    else:
+        lines.append("Per-instance overrides: none (instances inherit link-type settings).")
     for prop_name, title in (("ViewFilterType", "View filters"), ("ViewRange", "View range"),
                              ("ColorFill", "Color fill"), ("ObjectStyles", "Object styles"),
                              ("NestedLinks", "Nested links")):
@@ -2001,6 +2128,7 @@ link_list.lv.SelectedIndexChanged += (lambda s, a: load_link_view_control())
 link_view_search.TextChanged += (lambda s, a: load_link_view_control())
 show_hidden_links_checkbox.CheckedChanged += (lambda s, a: load_links_for_views())
 set_link_view_button.Click += on_set_link_view
+reset_instance_override_button.Click += on_reset_instance_link_overrides
 show_all_button.Click += (lambda s, a: set_all_links(1))
 hide_all_button.Click += (lambda s, a: set_all_links(0))
 keep_checked_button.Click += on_keep_checked_only
@@ -2033,8 +2161,11 @@ def layout_vis(*args):
     link_view_search.Location = Point(rx, y + s(44))
     link_view_search.Size = Size(rw, s(24))
     link_view_combo.Location = Point(rx, y + s(74))
-    link_view_combo.Size = Size(max(s(200), rw - s(230)), s(26))
-    set_link_view_button.Location = Point(rx + rw - s(220), y + s(72))
+    link_view_combo.Size = Size(max(s(180), rw - s(410)), s(26))
+    reset_instance_override_button.Location = Point(rx + rw - s(400), y + s(72))
+    reset_instance_override_button.Size = Size(s(180), s(28))
+    set_link_view_button.Location = Point(rx + rw - s(210), y + s(72))
+    set_link_view_button.Size = Size(s(200), s(28))
     for i, b in enumerate((show_all_button, hide_all_button, keep_checked_button, reset_view_button)):
         b.Location = Point(b.Location.X, y + s(118))
     tip_vis.Location = Point(rx, y + s(160))
@@ -2214,6 +2345,42 @@ def run_copy_op(op, copied, failed):
                     raise Exception("Revit did not return link settings after applying them.")
                 if enum_text(check.LinkVisibilityType) != enum_text(expected_mode):
                     raise Exception("The target view did not keep the expected link visibility mode.")
+
+                # Also transfer explicit per-instance graphics overrides. A null
+                # source instance setting means that instance inherits the link type;
+                # remove any target instance override to reproduce that inheritance.
+                for instance in record["instances"]:
+                    source_instance_settings = source_view.GetLinkOverrides(instance.Id)
+                    target_instance_settings = target_view.GetLinkOverrides(instance.Id)
+                    if source_instance_settings is None:
+                        if target_instance_settings is not None:
+                            target_view.RemoveLinkOverrides(instance.Id)
+                        continue
+
+                    instance_settings = source_instance_settings
+                    expected_instance_mode = instance_settings.LinkVisibilityType
+                    if not op["transfer_linked"]:
+                        # Keep the target's effective mode. If it has no explicit
+                        # instance override, that mode is inherited from the type.
+                        current_instance = target_view.GetLinkOverrides(instance.Id)
+                        current_effective = current_instance
+                        if current_effective is None:
+                            current_effective = target_view.GetLinkOverrides(record["id"])
+                        if current_effective is not None:
+                            instance_settings.LinkVisibilityType = current_effective.LinkVisibilityType
+                            if current_effective.LinkVisibilityType == LinkVisibility.ByLinkView:
+                                instance_settings.LinkedViewId = current_effective.LinkedViewId
+                            expected_instance_mode = current_effective.LinkVisibilityType
+
+                    target_view.SetLinkOverrides(instance.Id, instance_settings)
+                    instance_check = target_view.GetLinkOverrides(instance.Id)
+                    if instance_check is None:
+                        raise Exception("Revit did not return overrides for link instance {}.".format(
+                            element_id_value(instance.Id)))
+                    if enum_text(instance_check.LinkVisibilityType) != enum_text(expected_instance_mode):
+                        raise Exception("Link instance {} did not keep its expected visibility mode.".format(
+                            element_id_value(instance.Id)))
+
                 if op["copy_hidden"]:
                     for instance in record["instances"]:
                         ids = List[ElementId]()
@@ -2339,24 +2506,45 @@ else:
                 except Exception as instance_error:
                     errors.append("{}: {}{}".format(entry_name, instance_error, template_hint(view)))
 
-        # 3. per-view linked-model source view choices
+        # 3. per-view linked-model source view choices. The target ID is either
+        # a RevitLinkType ID (parent row) or a RevitLinkInstance ID (child row).
         for view_key, link_settings in pending_link_views.items():
             view = all_views_by_key.get(view_key)
             if view is None:
                 skipped.append("View id {}: no longer exists (source-view setting).".format(view_key))
                 continue
-            for link_key, state in link_settings.items():
-                link_id, mode, linked_view_id = state
-                record = link_record_by_key.get(link_key)
-                link_name = record["display"] if record else "Link id {}".format(link_key)
+            for target_key, state in link_settings.items():
+                target_id, mode, linked_view_id = state
+                target_element = doc.GetElement(target_id)
+                instance = instance_by_key.get(target_key)
+                record = None
+                if instance is not None:
+                    record = link_record_by_key.get(element_id_value(instance.GetTypeId()))
+                else:
+                    record = link_record_by_key.get(target_key)
+                link_name = record["display"] if record else "Link id {}".format(target_key)
+                target_label = ("instance {}".format(target_key) if instance is not None
+                                else "link type")
+                entry_name = "{} / {} / {}".format(view.Name, link_name, target_label)
                 try:
-                    # start from the view's existing settings so filters, view range,
-                    # phase etc. are kept; only the display mode / linked view changes
-                    settings = None
-                    try:
-                        settings = view.GetLinkOverrides(link_id)
-                    except Exception:
-                        settings = None
+                    if target_element is None:
+                        skipped.append("{}: target link element no longer exists.".format(entry_name))
+                        continue
+
+                    if mode == "InheritFromType":
+                        if instance is None:
+                            raise Exception("Only an individual link instance can inherit from its type.")
+                        view.RemoveLinkOverrides(target_id)
+                        remaining = view.GetLinkOverrides(target_id)
+                        if remaining is not None:
+                            raise Exception("Revit did not remove the instance-level override.")
+                        set_changed.append("{}: Inherits from link type".format(entry_name))
+                        continue
+
+                    # GetLinkOverrides(instance.Id) returns None when the instance
+                    # has no explicit override. A fresh settings object creates an
+                    # independent instance override without modifying its type.
+                    settings = view.GetLinkOverrides(target_id)
                     if settings is None:
                         settings = RevitLinkGraphicsSettings()
                     if mode == "ByHostView":
@@ -2364,15 +2552,27 @@ else:
                     elif mode == "ByLinkView":
                         if linked_view_id is None or element_id_value(linked_view_id) == -1:
                             raise Exception("A valid linked-model view was not selected.")
+                        if record is None or record.get("linked_doc") is None:
+                            raise Exception("The linked model is not loaded; its view cannot be validated.")
+                        if record["linked_doc"].GetElement(linked_view_id) is None:
+                            raise Exception("The selected view does not belong to this linked model.")
                         settings.LinkVisibilityType = LinkVisibility.ByLinkView
                         settings.LinkedViewId = linked_view_id
                     else:
                         raise Exception("Unsupported display mode: {}".format(mode))
-                    view.SetLinkOverrides(link_id, settings)
-                    set_changed.append("{} / {}: {}".format(view.Name, link_name, mode))
+
+                    view.SetLinkOverrides(target_id, settings)
+                    check = view.GetLinkOverrides(target_id)
+                    if check is None:
+                        raise Exception("Revit did not return link settings after applying them.")
+                    if enum_text(check.LinkVisibilityType) != enum_text(mode):
+                        raise Exception("Revit did not keep the requested link visibility mode.")
+                    if mode == "ByLinkView" and element_id_value(check.LinkedViewId) != element_id_value(linked_view_id):
+                        raise Exception("Revit did not keep the requested linked view.")
+                    set_changed.append("{}: {}".format(entry_name, mode))
                 except Exception as setting_error:
-                    errors.append("{} / {} (source view): {}{}".format(
-                        view.Name, link_name, setting_error, template_hint(view)))
+                    errors.append("{} (source-view setting): {}{}".format(
+                        entry_name, setting_error, template_hint(view)))
 
         doc.Regenerate()
         t.Commit()
@@ -2411,6 +2611,6 @@ else:
     section("Source-view settings changed", set_changed)
     section("Already in requested state", unchanged)
     if copy_ops:
-        lines.append("Note: the link's custom (per-category) overrides are only partly exposed by the "
-                     "Revit API; verify a couple of target views if you used Custom mode.")
+        lines.append("Note: explicit per-instance link graphics overrides are transferred where present. "
+                     "Custom-mode category details should still be checked in Revit after transfer.")
     show_report(lines)

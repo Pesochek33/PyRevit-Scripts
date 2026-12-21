@@ -805,7 +805,8 @@ def _draw_groupbox_border(sender, event):
     try:
         width = int(sender.ClientSize.Width)
         height = int(sender.ClientSize.Height)
-        top = max(dpi_value(sender, 4), int(sender.Font.Height) // 2)   # where the native frame sits
+        native_top = max(dpi_value(sender, 4), int(sender.Font.Height) // 2)   # where the native frame sits
+        top = int(sender.Font.Height) + dpi_value(sender, 1)    # our frame: right below the caption
         if width < 8 or height < top + 8:
             return
         try:
@@ -823,18 +824,19 @@ def _draw_groupbox_border(sender, event):
             # leave a gap in the top edge for the caption
             graphics.ExcludeClip(SD.Rectangle(
                 max(0, title_start - 4), 0,
-                max(1, title_end - title_start + 4), top * 2 + 1))
+                max(1, title_end - title_start + 4), native_top * 2 + 1))
             # WinForms already drew its own square flat frame under this one;
             # wipe it with the surface colour so only the rounded outline stays.
             band = max(3, dpi_value(sender, 3))
             eraser = SD.SolidBrush(sender.BackColor)
             try:
-                graphics.FillRectangle(eraser, 0, max(0, top - band), width, band * 2)
-                graphics.FillRectangle(eraser, 0, top, band, height - top)
-                graphics.FillRectangle(eraser, width - band, top, band, height - top)
+                graphics.FillRectangle(eraser, 0, max(0, native_top - band), width, band * 2)
+                graphics.FillRectangle(eraser, 0, native_top, band, height - native_top)
+                graphics.FillRectangle(eraser, width - band, native_top, band, height - native_top)
                 graphics.FillRectangle(eraser, 0, height - band, width, band)
             finally:
                 eraser.Dispose()
+            graphics.ResetClip()
             graphics.DrawPath(pen, path)
         finally:
             path.Dispose()
@@ -1182,11 +1184,32 @@ def use_tab_buttons(form, tabs):
     tabs.SelectedIndexChanged += refresh
     refresh()
 
-    # the native frame stays white in dark mode: clip it away
+    # the native frame (and the 1 px header edge) stays white in dark mode:
+    # clip the control to the tab page area so none of it is visible
     def clip(sender=None, args=None):
-        tabs.Region = SD.Region(SD.Rectangle(4, 4, tabs.Width - 8, tabs.Height - 8))
+        try:
+            rect = SD.Rectangle(4, 6, tabs.Width - 8, tabs.Height - 10)
+            if tabs.IsHandleCreated:
+                page = tabs.DisplayRectangle
+                if page.Width > 8 and page.Height > 8:
+                    top = max(int(page.Y), 6)
+                    rect = SD.Rectangle(max(int(page.X), 4), top,
+                                        int(page.Width) - (max(int(page.X), 4) - int(page.X)),
+                                        int(page.Height) - (top - int(page.Y)))
+            old_region = tabs.Region
+            tabs.Region = SD.Region(rect)
+            if old_region is not None:
+                old_region.Dispose()
+        except Exception:
+            pass
 
     tabs.SizeChanged += clip
+    tabs.HandleCreated += clip
+    tabs.VisibleChanged += clip
+    try:
+        form.Shown += clip
+    except Exception:
+        pass
     clip()
 
 

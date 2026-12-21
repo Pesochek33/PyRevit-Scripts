@@ -304,6 +304,10 @@ for key, info in link_type_info.items():
     })
 link_records.sort(key=lambda x: x["display"].lower())
 link_record_by_key = {r["key"]: r for r in link_records}
+instance_by_key = {}
+for _record in link_records:
+    for _instance in _record["instances"]:
+        instance_by_key[element_id_value(_instance.Id)] = _instance
 
 if not link_records:
     alert("This project has no Revit links.")
@@ -393,11 +397,25 @@ class CheckList(object):
     - clicking empty space changes nothing
     toggle_on_text=False: only the checkbox toggles, clicking the name just
     selects the row (used for the links list).
-    on_change(indices, new_state) is called after a user toggle."""
+    on_change(indices, new_state) is called after a user toggle.
 
-    def __init__(self, parent, x, y, w, h, anchor, on_change, toggle_on_text=True):
+    Tree rows (optional): set_items() entries may be (text, state, level,
+    expander) where expander is None (plain row), False (collapsed parent) or
+    True (expanded parent). Clicking the arrow, double-clicking the name or
+    pressing Right/Left calls on_expand(index)."""
+
+    TREE_INDENT = 18      # px at 96 DPI per nesting level
+    TREE_SLOT = 16        # px at 96 DPI reserved for the expand arrow
+
+    def __init__(self, parent, x, y, w, h, anchor, on_change, toggle_on_text=True,
+                 on_expand=None):
         self.on_change = on_change
+        self.on_expand = on_expand
         self.toggle_on_text = toggle_on_text
+        self.levels = []
+        self.expanders = []
+        self.tree = False
+        self.prior_selection = []   # selection as it was just before the last click
         self.states = []        # master copy of the tick states (survives image-list swaps)
         lv = ListView()
         lv.Location = Point(x, y)
@@ -425,6 +443,7 @@ class CheckList(object):
         lv.MouseUp += self._remember_selection
         lv.KeyUp += self._remember_selection
         lv.MouseDown += self._mouse_down
+        lv.MouseDoubleClick += self._double_click
         lv.KeyDown += self._key_down
         parent.Controls.Add(lv)
         self.lv = lv
@@ -508,6 +527,61 @@ class CheckList(object):
             pass
         return text_left
 
+    def _row_layout(self, control, item_x, index):
+        """Client x of the arrow slot, tick box and text for one row."""
+        level = self.levels[index] if 0 <= index < len(self.levels) else 0
+        indent = level * qol_ui.dpi_value(control, self.TREE_INDENT) if self.tree else 0
+        slot = qol_ui.dpi_value(control, self.TREE_SLOT) if self.tree else 0
+        arrow_x = item_x + qol_ui.dpi_value(control, 2) + indent
+        box_x = item_x + qol_ui.dpi_value(control, 4) + indent + slot
+        icon = int(self.glyphs[0].Width) if self.glyphs else qol_ui.dpi_value(control, 20)
+        text_x = box_x + icon + qol_ui.dpi_value(control, 6)
+        return arrow_x, slot, box_x, icon, text_x
+
+    def _draw_arrow(self, graphics, sender, arrow_x, slot, bounds, expanded):
+        """Chevron: > collapsed, v expanded."""
+        try:
+            cx = arrow_x + slot / 2.0
+            cy = bounds.Y + bounds.Height / 2.0
+            r = float(qol_ui.dpi_value(sender, 4))
+            previous = graphics.SmoothingMode
+            graphics.SmoothingMode = qol_ui.SDD2.SmoothingMode.AntiAlias
+            pen = Pen(qol_ui.color("text"), float(qol_ui.dpi_value(sender, 1.5)))
+            if expanded:
+                graphics.DrawLine(pen, cx - r, cy - r / 2.0, cx, cy + r / 2.0)
+                graphics.DrawLine(pen, cx, cy + r / 2.0, cx + r, cy - r / 2.0)
+            else:
+                graphics.DrawLine(pen, cx - r / 2.0, cy - r, cx + r / 2.0, cy)
+                graphics.DrawLine(pen, cx + r / 2.0, cy, cx - r / 2.0, cy + r)
+            pen.Dispose()
+            graphics.SmoothingMode = previous
+        except Exception:
+            pass
+
+    def _draw_branch(self, graphics, sender, event, idx, arrow_x, slot):
+        """Tree branch lines: a stem under an expanded parent, and a
+        vertical + horizontal connector (|- or L) in front of each child row."""
+        try:
+            level = self.levels[idx] if idx < len(self.levels) else 0
+            bounds = event.Bounds
+            mid = bounds.Y + bounds.Height // 2
+            pen = Pen(qol_ui.color("muted"), 1.0)
+            if level == 0:
+                if idx < len(self.expanders) and self.expanders[idx] is True:
+                    stem_x = arrow_x + slot // 2
+                    graphics.DrawLine(pen, stem_x, mid + qol_ui.dpi_value(sender, 7),
+                                      stem_x, bounds.Bottom - 1)
+            else:
+                stem_x = (arrow_x - qol_ui.dpi_value(sender, self.TREE_INDENT)) + slot // 2
+                is_last = idx + 1 >= len(self.levels) or self.levels[idx + 1] < level
+                graphics.DrawLine(pen, stem_x, bounds.Y,
+                                  stem_x, mid if is_last else bounds.Bottom - 1)
+                graphics.DrawLine(pen, stem_x, mid,
+                                  arrow_x + slot - qol_ui.dpi_value(sender, 2), mid)
+            pen.Dispose()
+        except Exception:
+            pass
+
     def _draw_subitem(self, sender, event):
         """Draw checklist rows with Graphite surfaces and orange selection."""
         qol_ui.set_graphics_quality(event.Graphics, False)
@@ -524,15 +598,22 @@ class CheckList(object):
                 idx = event.Item.Index
                 state_index = (self.states[idx] if 0 <= idx < len(self.states)
                                else int(event.Item.StateImageIndex))
+                arrow_x, slot, icon_x, _icon, text_x = self._row_layout(sender, event.Bounds.X, idx)
+                if self.tree:
+                    self._draw_branch(event.Graphics, sender, event, idx, arrow_x, slot)
+                if self.tree and 0 <= idx < len(self.expanders) and self.expanders[idx] is not None:
+                    self._draw_arrow(event.Graphics, sender, arrow_x, slot, event.Bounds,
+                                     bool(self.expanders[idx]))
                 if state_index >= 0:
                     glyph = self.glyphs[min(state_index, len(self.glyphs) - 1)]
                     icon_size = int(glyph.Width)
-                    icon_x = event.Bounds.X + qol_ui.dpi_value(sender, 4)
                     image_y = event.Bounds.Y + max(0, (event.Bounds.Height - icon_size) // 2)
                     event.Graphics.PixelOffsetMode = qol_ui.SDD2.PixelOffsetMode.Default
                     event.Graphics.InterpolationMode = qol_ui.SDD2.InterpolationMode.NearestNeighbor
                     event.Graphics.DrawImage(glyph, icon_x, image_y, icon_size, icon_size)
                     text_left = icon_x + icon_size + qol_ui.dpi_value(sender, 6)
+                elif self.tree:
+                    text_left = text_x
             except Exception:
                 self._log_draw_error()
                 text_left = self._draw_plain_box(event)
@@ -554,21 +635,31 @@ class CheckList(object):
             border_pen.Dispose()
 
     def set_items(self, entries):
-        """entries: [(text, state)]"""
+        """entries: [(text, state)] or [(text, state, level, expander)]"""
         lv = self.lv
         lv.BeginUpdate()
         lv.Items.Clear()
         self.before_click = []
-        self.states = [int(state) for _text, state in entries]
+        self.states = [int(entry[1]) for entry in entries]
+        self.levels = [int(entry[2]) if len(entry) > 2 else 0 for entry in entries]
+        self.expanders = [entry[3] if len(entry) > 3 else None for entry in entries]
+        self.tree = any(x is not None for x in self.expanders)
+        try:
+            lv.FullRowSelect = self.tree    # indented rows: any click on the row selects it
+        except Exception:
+            pass
         widest = 0
-        for text, state in entries:
+        for position, entry in enumerate(entries):
+            text, state = entry[0], entry[1]
             item = ListViewItem(text)
             item.StateImageIndex = state
             lv.Items.Add(item)
             try:
-                widest = max(widest, TextRenderer.MeasureText(text, lv.Font).Width)
+                text_width = TextRenderer.MeasureText(text, lv.Font).Width
             except Exception:
-                widest = max(widest, 7 * len(text))
+                text_width = 7 * len(text)
+            _ax, _slot, _bx, _icon, text_x = self._row_layout(lv, 0, position)
+            widest = max(widest, text_width + (text_x - 30 if self.tree else 0))
         lv.Columns[0].Width = max(widest + 40, lv.ClientSize.Width)
         lv.EndUpdate()
 
@@ -586,8 +677,49 @@ class CheckList(object):
         self.lv.Items[index].StateImageIndex = state
         self.lv.Invalidate()
 
+    def set_states(self, states):
+        """Replace the tick state of every row (no rows added or removed)."""
+        for i, state in enumerate(states):
+            if i < len(self.states):
+                self.states[i] = int(state)
+                if i < self.lv.Items.Count:
+                    self.lv.Items[i].StateImageIndex = int(state)
+        self.lv.Invalidate()
+
     def selected_indices(self):
         return sorted(int(i) for i in self.lv.SelectedIndices)
+
+    def _expand(self, index):
+        if self.on_expand is not None and 0 <= index < len(self.expanders) \
+                and self.expanders[index] is not None:
+            self.on_expand(index)
+
+    def _hit_test(self, e):
+        """Tree-mode hit test -> (row index, 'arrow' | 'box' | 'text' | 'other') or None."""
+        item = self.lv.GetItemAt(2, e.Y)
+        if item is None:
+            return None
+        index = int(item.Index)
+        arrow_x, slot, box_x, icon, text_x = self._row_layout(self.lv, item.Bounds.X, index)
+        pad = qol_ui.dpi_value(self.lv, 2)
+        if self.expanders[index] is not None and arrow_x - pad <= e.X < arrow_x + slot:
+            return index, "arrow"
+        if box_x - 1 <= e.X <= box_x + icon + pad:
+            return index, "box"
+        try:
+            text_width = TextRenderer.MeasureText(str(item.Text), self.lv.Font).Width
+        except Exception:
+            text_width = 0
+        if text_x <= e.X <= text_x + text_width + pad:
+            return index, "text"
+        return index, "other"
+
+    def _double_click(self, sender, e):
+        if not self.tree or e.Button != MouseButtons.Left:
+            return
+        hit = self._hit_test(e)
+        if hit is not None and hit[1] in ("text", "other"):
+            self._expand(hit[0])
 
     def _toggle(self, indices, first):
         new_state = 0 if self.get_state(first) == 1 else 1
@@ -602,19 +734,31 @@ class CheckList(object):
     def _mouse_down(self, sender, e):
         if e.Button != MouseButtons.Left:
             return
-        info = self.lv.HitTest(e.X, e.Y)
-        if info.Item is None:
-            return
-        where = int(info.Location)
-        on_box = (where & HIT_STATE) != 0
-        on_text = (where & HIT_TEXT) != 0
+        if self.tree:
+            hit = self._hit_test(e)
+            if hit is None:
+                return
+            index, region = hit
+            if region == "arrow":
+                self._expand(index)
+                return
+            on_box = region == "box"
+            on_text = region == "text"
+        else:
+            info = self.lv.HitTest(e.X, e.Y)
+            if info.Item is None:
+                return
+            where = int(info.Location)
+            on_box = (where & HIT_STATE) != 0
+            on_text = (where & HIT_TEXT) != 0
+            index = info.Item.Index
         if not (on_box or (on_text and self.toggle_on_text)):
             return
         modifiers = int(Control.ModifierKeys) & MODIFIER_MASK
         if modifiers and not on_box:
             return                      # Ctrl/Shift on the name = select only
-        index = info.Item.Index
         selected = self.selected_indices()
+        self.prior_selection = [i for i in self.before_click if i < self.count()] or list(selected)
         if on_box and index in self.before_click and len(self.before_click) > 1:
             selected = [i for i in self.before_click if i < self.count()]
             for i in selected:
@@ -627,9 +771,18 @@ class CheckList(object):
         if e.KeyCode == Keys.Space:
             selected = self.selected_indices()
             if selected:
+                self.prior_selection = list(selected)
                 self._toggle(selected, selected[0])
             e.Handled = True
             e.SuppressKeyPress = True
+        elif self.tree and e.KeyCode in (Keys.Right, Keys.Left):
+            selected = self.selected_indices()
+            if selected and selected[0] < len(self.expanders):
+                state = self.expanders[selected[0]]
+                if state is not None and ((e.KeyCode == Keys.Right and not state)
+                                          or (e.KeyCode == Keys.Left and state)):
+                    self._expand(selected[0])
+                    e.Handled = True
         elif e.Control and e.KeyCode == Keys.A:
             for item in self.lv.Items:
                 item.Selected = True
@@ -894,6 +1047,8 @@ def view_change_signature(view_key):
     items = []
     for link_key, state in pending.get(view_key, {}).items():
         items.append((link_key, "visibility", str(bool(state[1]))))
+    for inst_key, state in pending_inst.get(view_key, {}).items():
+        items.append((state[0], "instance {}".format(inst_key), str(bool(state[1]))))
     for link_key, state in pending_link_views.get(view_key, {}).items():
         linked_id = state[2]
         items.append((link_key, str(state[1]),
@@ -1005,6 +1160,7 @@ class ViewSelectList(object):
         first_selected = -1
         for index, (group, record) in enumerate(ordered):
             queued = (len(pending.get(record["key"], {}))
+                      + len(pending_inst.get(record["key"], {}))
                       + len(pending_link_views.get(record["key"], {})))
             text = record["label"]
             if queued:
@@ -1090,9 +1246,12 @@ class ViewSelectList(object):
 # copy_ops = [ {source_key, link_keys, target_keys, transfer_linked, copy_hidden, text} ]
 # ---------------------------------------------------------------------
 pending = {}
+pending_inst = {}       # pending_inst[viewKey][instanceKey] = (linkKey, visible)
 pending_link_views = {}
 copy_ops = []
-current_link_keys = []
+current_link_keys = []  # link key of every list row (instance rows repeat their link's key)
+current_rows = []       # one dict per list row: kind = link | parent | instance
+expanded_links = set()  # link keys whose instance rows are shown
 current_link_view_choices = []
 link_label_to_key = {}
 suppress = {"link_combo": False}
@@ -1100,6 +1259,7 @@ suppress = {"link_combo": False}
 
 def pending_count():
     return (sum(len(v) for v in pending.values())
+            + sum(len(v) for v in pending_inst.values())
             + sum(len(v) for v in pending_link_views.values())
             + len(copy_ops))
 
@@ -1167,7 +1327,7 @@ form.CancelButton = cancel_button
 
 
 def refresh_pending_label():
-    n_vis = sum(len(v) for v in pending.values())
+    n_vis = sum(len(v) for v in pending.values()) + sum(len(v) for v in pending_inst.values())
     n_set = sum(len(v) for v in pending_link_views.values())
     if n_vis + n_set + len(copy_ops) == 0:
         pending_label.Text = "No pending changes."
@@ -1193,29 +1353,81 @@ RW = 790       # right-hand panel width
 
 label(tab_vis, "Select views on the left (Ctrl/Shift-click). Tick box = link visible in them (mixed = differs). "
                "Click a link NAME to choose its linked view.", RX, 8, RW, 20, gray=True)
-show_hidden_links_checkbox = check_box(tab_vis, "Show links hidden in ALL target views", RX, 32)
+show_hidden_links_checkbox = check_box(tab_vis, "Show links hidden in ALL target views", RX, 32, checked=True)
 filter_label = label(tab_vis, "Filter links:", RX + 470, 35, 70, 18)
 link_filter = add(tab_vis, TextBox(), RX + 540, 31, 250, 24)
 
 link_list = None   # created below (needs on_change)
 
 
-def get_link_visibility_state(view, link_key, record):
+def get_instance_visibility_state(view, instance, link_key):
+    """True = visible. Queued instance choice, else queued whole-link choice, else the model."""
     view_key = element_id_value(view.Id)
-    view_pending = pending.get(view_key, {})
-    if link_key in view_pending:
-        return "visible" if bool(view_pending[link_key][1]) else "hidden"
-    instance_states = []
-    for instance in record.get("instances", []):
-        try:
-            instance_states.append(not bool(instance.IsHidden(view)))
-        except Exception:
-            instance_states.append(True)
-    if not instance_states or all(instance_states):
+    inst_key = element_id_value(instance.Id)
+    queued_instances = pending_inst.get(view_key, {})
+    if inst_key in queued_instances:
+        return bool(queued_instances[inst_key][1])
+    queued_links = pending.get(view_key, {})
+    if link_key in queued_links:
+        return bool(queued_links[link_key][1])
+    try:
+        return not bool(instance.IsHidden(view))
+    except Exception:
+        return True
+
+
+def get_link_visibility_state(view, link_key, record):
+    states = [get_instance_visibility_state(view, instance, link_key)
+              for instance in record.get("instances", [])]
+    if not states or all(states):
         return "visible"
-    if not any(instance_states):
+    if not any(states):
         return "hidden"
     return "mixed"
+
+
+def tick_state(flags):
+    """1 = all visible, 0 = all hidden, 2 = mixed."""
+    if all(flags):
+        return 1
+    if not any(flags):
+        return 0
+    return 2
+
+
+def link_row_state(views, link_key, record):
+    flags = []
+    for view in views:
+        state = get_link_visibility_state(view, link_key, record)
+        flags.extend([True] if state == "visible" else [False] if state == "hidden" else [True, False])
+    return tick_state(flags)
+
+
+def instance_row_state(views, instance, link_key):
+    return tick_state([get_instance_visibility_state(v, instance, link_key) for v in views])
+
+
+def get_instance_display_name(instance, number):
+    try:
+        name = safe_text(instance.Name)
+    except Exception:
+        name = "Link instance"
+    return "Instance {}:  {}   (id {})".format(number, name, element_id_value(instance.Id))
+
+
+def queue_link_visibility(view_key, record, visible):
+    """Queue visibility for ALL instances of a link (drops queued per-instance choices)."""
+    pending.setdefault(view_key, {})[record["key"]] = (record["id"], bool(visible))
+    queued = pending_inst.get(view_key)
+    if queued:
+        for instance in record["instances"]:
+            queued.pop(element_id_value(instance.Id), None)
+        if not queued:
+            pending_inst.pop(view_key, None)
+
+
+def queue_instance_visibility(view_key, link_key, inst_key, visible):
+    pending_inst.setdefault(view_key, {})[inst_key] = (link_key, bool(visible))
 
 
 def get_current_link_view_setting(view, record):
@@ -1254,8 +1466,16 @@ def link_view_suffix(record, views):
 
 
 def selected_link_keys():
-    return [current_link_keys[i] for i in link_list.selected_indices()
-            if 0 <= i < len(current_link_keys)]
+    keys = []
+    for i in link_list.selected_indices():
+        if 0 <= i < len(current_link_keys) and current_link_keys[i] not in keys:
+            keys.append(current_link_keys[i])
+    return keys
+
+
+def selected_row_ids():
+    return [current_rows[i]["id"] for i in link_list.selected_indices()
+            if 0 <= i < len(current_rows)]
 
 
 def load_link_view_control():
@@ -1317,10 +1537,12 @@ def load_link_view_control():
         link_view_combo.SelectedIndex = 1
 
 
-def load_links_for_views():
+def load_links_for_views(*_ignored, **options):
+    keep_visible = options.get("keep_visible") or set()
     views = vis_views()
-    previously_selected = set(selected_link_keys()) if link_list is not None else set()
+    previously_selected = set(selected_row_ids()) if link_list is not None else set()
     current_link_keys[:] = []
+    current_rows[:] = []
     entries = []
     if not views:
         link_list.set_items([])
@@ -1335,21 +1557,30 @@ def load_links_for_views():
         if tokens and not matches_all(tokens, record["display"]):
             text_filtered += 1
             continue
-        states = [get_link_visibility_state(v, link_key, record) for v in views]
-        if (not show_hidden_links_checkbox.Checked) and all(s == "hidden" for s in states):
+        state = link_row_state(views, link_key, record)
+        if ((not show_hidden_links_checkbox.Checked) and state == 0
+                and link_key not in keep_visible):
             hidden_filtered += 1
             continue
-        if all(s == "visible" for s in states):
-            state = 1
-        elif all(s == "hidden" for s in states):
-            state = 0
-        else:
-            state = 2
-        entries.append((record["display"] + link_view_suffix(record, views), state))
+        instances = sorted(record["instances"], key=lambda i: element_id_value(i.Id))
+        is_group = len(instances) > 1
+        expanded = is_group and link_key in expanded_links
+        entries.append((record["display"] + link_view_suffix(record, views), state, 0,
+                        expanded if is_group else None))
+        current_rows.append({"kind": "parent" if is_group else "link", "link_key": link_key,
+                             "inst_key": None, "expanded": expanded, "id": ("L", link_key)})
         current_link_keys.append(link_key)
+        if expanded:
+            for number, instance in enumerate(instances, 1):
+                inst_key = element_id_value(instance.Id)
+                entries.append((get_instance_display_name(instance, number),
+                                instance_row_state(views, instance, link_key), 1, None))
+                current_rows.append({"kind": "instance", "link_key": link_key,
+                                     "inst_key": inst_key, "expanded": False, "id": ("I", inst_key)})
+                current_link_keys.append(link_key)
     link_list.set_items(entries)
-    for i, key in enumerate(current_link_keys):      # keep the row selection
-        if key in previously_selected:
+    for i, row in enumerate(current_rows):          # keep the row selection
+        if row["id"] in previously_selected:
             link_list.lv.Items[i].Selected = True
     load_link_view_control()
     templated = [v.Name for v in views if has_view_template(v)]
@@ -1365,30 +1596,90 @@ def load_links_for_views():
             len(templated))
 
 
+def refresh_row_states():
+    """Recompute every row's tick (parents aggregate their instances) without rebuilding."""
+    views = vis_views()
+    states = []
+    for row in current_rows:
+        record = link_record_by_key.get(row["link_key"])
+        if record is None:
+            states.append(0)
+        elif row["kind"] == "instance":
+            instance = instance_by_key.get(row["inst_key"])
+            states.append(instance_row_state(views, instance, row["link_key"])
+                          if instance is not None else 0)
+        else:
+            states.append(link_row_state(views, row["link_key"], record))
+    link_list.set_states(states)
+
+
 def on_link_toggled(indices, new_state):
+    """Collapsed link (or a link with one instance): all its instances.
+    Expanded link: only the selected instance rows."""
     views = vis_views()
     if not views:
         return
-    names = []
+    visible = new_state == 1
+    chosen_rows = set(link_list.prior_selection) | set(link_list.selected_indices())
+    link_targets = []       # link keys changed for ALL their instances
+    inst_targets = []       # (link key, instance key) changed one by one
     for i in indices:
-        if i >= len(current_link_keys):
+        if i >= len(current_rows):
             continue
-        link_key = current_link_keys[i]
-        record = link_record_by_key.get(link_key)
-        if record is None:
-            continue
-        names.append(record["display"])
-        for view in views:
-            pending.setdefault(element_id_value(view.Id), {})[link_key] = (
-                record["id"], new_state == 1)
-    status_label.Text = "Pending: {} link(s) set to {} in {} view(s). Click Apply Changes to commit.".format(
-        len(names), "visible" if new_state == 1 else "hidden", len(views))
+        row = current_rows[i]
+        if row["kind"] == "instance":
+            pair = (row["link_key"], row["inst_key"])
+            if pair not in inst_targets:
+                inst_targets.append(pair)
+        elif row["kind"] == "parent" and row["expanded"]:
+            for j in sorted(chosen_rows):
+                if 0 <= j < len(current_rows) and current_rows[j]["kind"] == "instance" \
+                        and current_rows[j]["link_key"] == row["link_key"]:
+                    pair = (row["link_key"], current_rows[j]["inst_key"])
+                    if pair not in inst_targets:
+                        inst_targets.append(pair)
+        elif row["link_key"] not in link_targets:
+            link_targets.append(row["link_key"])
+    if not link_targets and not inst_targets:
+        refresh_row_states()
+        status_label.Text = ("This link is expanded: tick/untick only changes the instance rows you have "
+                             "selected. Select instance rows first, or collapse the link to change all of its instances.")
+        return
+    for view in views:
+        view_key = element_id_value(view.Id)
+        for link_key in link_targets:
+            record = link_record_by_key.get(link_key)
+            if record is not None:
+                queue_link_visibility(view_key, record, visible)
+        for link_key, inst_key in inst_targets:
+            queue_instance_visibility(view_key, link_key, inst_key, visible)
+    parts = []
+    if link_targets:
+        parts.append("{} link(s)".format(len(link_targets)))
+    if inst_targets:
+        parts.append("{} instance(s)".format(len(inst_targets)))
+    status_label.Text = "Pending: {} set to {} in {} view(s). Click Apply Changes to commit.".format(
+        " and ".join(parts), "visible" if visible else "hidden", len(views))
+    refresh_row_states()
     refresh_pending_label()
     refresh_view_colors()
 
 
+def on_link_expand(index):
+    if not (0 <= index < len(current_rows)):
+        return
+    row = current_rows[index]
+    if row["kind"] != "parent":
+        return
+    if row["link_key"] in expanded_links:
+        expanded_links.discard(row["link_key"])
+    else:
+        expanded_links.add(row["link_key"])
+    load_links_for_views(keep_visible=set(current_link_keys))
+
+
 link_list = CheckList(tab_vis, RX, 62, RW, 330, AnchorStyles.Top | AnchorStyles.Left, on_link_toggled,
-                      toggle_on_text=False)
+                      toggle_on_text=False, on_expand=on_link_expand)
 
 label_src = label(tab_vis, "Use this view from the linked RVT (source view) for the selected link row(s):",
                   RX, 402, 700, 20, bold=True)
@@ -1401,8 +1692,9 @@ show_all_button = button(tab_vis, "Show All", RX, 520, 90, 30)
 hide_all_button = button(tab_vis, "Hide All", RX + 98, 520, 90, 30)
 keep_checked_button = button(tab_vis, "Keep Ticked Only", RX + 196, 520, 140, 30)
 reset_view_button = button(tab_vis, "Reset queued changes", RX + 344, 520, 170, 30)
-tip_vis = label(tab_vis, "Tip: only the CHECKBOX ticks/unticks a link; clicking its name just selects the row. "
-               "Ctrl/Shift-click selects several rows; clicking one checkbox (or Space) changes all selected rows.",
+tip_vis = label(tab_vis, "Tip: only the CHECKBOX ticks a link; clicking its name selects the row (Ctrl/Shift for several), "
+               "and a checkbox change applies to all selected rows. Links placed several times show an arrow: "
+               "collapsed = all instances, expanded = only the selected instances.",
       RX, 566, RW, 40, gray=True)
 
 
@@ -1437,6 +1729,7 @@ def on_set_link_view(sender, args):
 
 def set_all_links(state):
     changed = list(range(link_list.count()))
+    link_list.prior_selection = link_list.selected_indices()
     for i in changed:
         link_list.set_state(i, state)
     on_link_toggled(changed, state)
@@ -1447,10 +1740,15 @@ def on_keep_checked_only(sender, args):
     if not views:
         return
     for view in views:
-        states = pending.setdefault(element_id_value(view.Id), {})
-        for index, link_key in enumerate(current_link_keys):
-            record = link_record_by_key[link_key]
-            states[link_key] = (record["id"], link_list.get_state(index) == 1)
+        view_key = element_id_value(view.Id)
+        for index, row in enumerate(current_rows):
+            if row["kind"] == "parent" and row["expanded"]:
+                continue                    # its instance rows decide
+            keep = link_list.get_state(index) == 1
+            if row["kind"] == "instance":
+                queue_instance_visibility(view_key, row["link_key"], row["inst_key"], keep)
+            else:
+                queue_link_visibility(view_key, link_record_by_key[row["link_key"]], keep)
     load_links_for_views()
     status_label.Text = ("Keep Ticked Only queued for {} view(s): fully ticked links stay visible; "
                          "mixed and unticked links are hidden.".format(len(views)))
@@ -1462,6 +1760,7 @@ def on_reset_views(sender, args):
     for view in vis_views():
         vk = element_id_value(view.Id)
         pending.pop(vk, None)
+        pending_inst.pop(vk, None)
         pending_link_views.pop(vk, None)
     load_links_for_views()
     status_label.Text = "Queued visibility / source-view changes discarded for the selected views."
@@ -2003,6 +2302,42 @@ else:
                 except Exception as link_error:
                     errors.append("{} / {}: {}{}".format(view.Name, link_name, link_error,
                                                          template_hint(view)))
+
+        # 2b. per-instance visibility choices (applied after the whole-link choices, so they win)
+        for view_key, inst_states in pending_inst.items():
+            view = all_views_by_key.get(view_key)
+            if view is None:
+                skipped.append("View id {}: no longer exists.".format(view_key))
+                continue
+            for inst_key in list(inst_states.keys()):
+                link_key, desired_visible = inst_states[inst_key]
+                record = link_record_by_key.get(link_key)
+                link_name = record["display"] if record else "Link id {}".format(link_key)
+                entry_name = "{} / {} / instance {}".format(view.Name, link_name, inst_key)
+                try:
+                    instance = instance_by_key.get(inst_key)
+                    if instance is None or doc.GetElement(instance.Id) is None:
+                        skipped.append("{}: the link instance no longer exists.".format(entry_name))
+                        continue
+                    try:
+                        instance_hidden = bool(instance.IsHidden(view))
+                    except Exception:
+                        instance_hidden = False
+                    if desired_visible != instance_hidden:
+                        unchanged.append(entry_name)
+                        continue
+                    ids = List[ElementId]()
+                    ids.Add(instance.Id)
+                    if desired_visible:
+                        view.UnhideElements(ids)
+                        vis_changed.append("{}: ON".format(entry_name))
+                    elif instance.CanBeHidden(view):
+                        view.HideElements(ids)
+                        vis_changed.append("{}: OFF".format(entry_name))
+                    else:
+                        skipped.append("{}: this instance cannot be hidden in this view.".format(entry_name))
+                except Exception as instance_error:
+                    errors.append("{}: {}{}".format(entry_name, instance_error, template_hint(view)))
 
         # 3. per-view linked-model source view choices
         for view_key, link_settings in pending_link_views.items():

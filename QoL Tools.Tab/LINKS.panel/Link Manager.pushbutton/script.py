@@ -2280,7 +2280,20 @@ form.Shown += refresh_link_tools_tab_state
 # Keep the visual state synchronized when the user changes tabs.
 tabs.SelectedIndexChanged += refresh_link_tools_tab_state
 
-dialog_result = form.ShowDialog()
+def show_link_window():
+    """WPF window on .NET 9 or newer, otherwise the WinForms one above."""
+    from System import Environment
+    if Environment.Version.Major >= 9:
+        try:
+            import link_manager_wpf
+            applied = link_manager_wpf.show(globals())
+            return DialogResult.OK if applied else DialogResult.Cancel
+        except Exception as error:
+            print("Link Manager: new window unavailable ({})".format(error))
+    return form.ShowDialog()
+
+
+dialog_result = show_link_window()
 
 
 # ---------------------------------------------------------------------

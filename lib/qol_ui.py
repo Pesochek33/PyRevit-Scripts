@@ -1281,12 +1281,35 @@ def _dialog(text, title, buttons, icon_symbol=None):
     return answer
 
 
+def _wpf_dialog(text, title, buttons, icon_symbol):
+    """Build the WPF Fluent dialog, or return None to use WinForms instead."""
+    try:
+        from System import Environment
+        if Environment.Version.Major < 9:
+            return None
+        import qol_wpf
+        return qol_wpf.build(text, title, buttons, icon_symbol, GRAPHITE)
+    except Exception as error:
+        print("QoL Tools: WPF dialog unavailable ({})".format(error))
+        return None
+
+
 def message(text, title="QoL Tools"):
+    built = _wpf_dialog(text, title, [("OK", True, "approve")], "i")
+    if built:
+        built[0].ShowDialog()
+        return
     _dialog(text, title, [("OK", WF.DialogResult.OK)], icon_symbol="i")
 
 
 def confirm(text, title="QoL Tools"):
     """True when the user answers Yes."""
+    built = _wpf_dialog(text, title, [("No", False, "refuse"),
+                                      ("Yes", True, "approve")], "?")
+    if built:
+        window, answer = built
+        window.ShowDialog()
+        return answer["value"] is True
     return _dialog(text, title, [("No", WF.DialogResult.No),
                                  ("Yes", WF.DialogResult.Yes)], icon_symbol="?") == WF.DialogResult.Yes
 

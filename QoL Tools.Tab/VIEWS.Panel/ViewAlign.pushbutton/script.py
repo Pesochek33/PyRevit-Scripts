@@ -879,6 +879,27 @@ def ask_settings(sheet, items):
     return result, ordered, centres
 
 
+def show_settings_window(sheet, items):
+    """WPF window on .NET 9 or newer, otherwise the WinForms one below."""
+    from System import Environment
+    if Environment.Version.Major >= 9:
+        frames = get_sheet_frames(sheet)
+        if not frames:
+            frames["Selected views"] = {
+                "left": min(i["box"]["left"] for i in items),
+                "right": max(i["box"]["right"] for i in items),
+                "bottom": min(i["box"]["bottom"] for i in items),
+                "top": max(i["box"]["top"] for i in items)}
+        try:
+            import view_align_wpf
+            return view_align_wpf.ask_settings(
+                sheet.SheetNumber, items, frames,
+                sort_viewports, calculate_title_target)
+        except Exception as error:
+            print("Views Align: new window unavailable ({})".format(error))
+    return ask_settings(sheet, items)
+
+
 def main():
     if uidoc is None or doc is None:
         return
@@ -958,7 +979,7 @@ def main():
         qol_ui.message(message, "H&V View Align")
         return
 
-    answer = ask_settings(active_view, viewport_data)
+    answer = show_settings_window(active_view, viewport_data)
     if answer is None:
         return
     state, ordered, centres = answer

@@ -257,8 +257,8 @@ def apply_theme(window, accent):
     theme = ResourceDictionary()
     theme.Source = Uri(FLUENT_DARK, UriKind.Absolute)
     window.Resources.MergedDictionaries.Add(theme)
-    # after the theme, so this style wins
-    window.Resources.MergedDictionaries.Add(XamlReader.Parse(COMBO_STYLE))
+    # custom COMBO_STYLE switched off: use the standard Fluent dropdown
+    # window.Resources.MergedDictionaries.Add(XamlReader.Parse(COMBO_STYLE))
     for key, opacity in ACCENT_BRUSHES:
         brush = SolidColorBrush(Color.FromRgb(*accent))
         brush.Opacity = opacity

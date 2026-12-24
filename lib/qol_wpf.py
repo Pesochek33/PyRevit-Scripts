@@ -90,6 +90,93 @@ ACCENT_BRUSHES = (
     ("TextControlBorderBrushFocused", 1.0),
 )
 
+# Replaces the Fluent dropdown, which drops in from 90 px above and looks bouncy.
+COMBO_STYLE = u"""
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Style TargetType="{x:Type ComboBox}">
+    <Setter Property="Foreground" Value="{DynamicResource ComboBoxForeground}"/>
+    <Setter Property="Background" Value="{DynamicResource ComboBoxBackground}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource ComboBoxBorderBrush}"/>
+    <Setter Property="MinHeight" Value="32"/>
+    <Setter Property="MaxDropDownHeight" Value="320"/>
+    <Setter Property="SnapsToDevicePixels" Value="True"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="{x:Type ComboBox}">
+          <Grid>
+            <Border x:Name="Face" CornerRadius="4" BorderThickness="1.5"
+                    Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}"/>
+            <ToggleButton Focusable="False" ClickMode="Press"
+                          IsChecked="{Binding IsDropDownOpen, Mode=TwoWay,
+                                      RelativeSource={RelativeSource TemplatedParent}}">
+              <ToggleButton.Template>
+                <ControlTemplate TargetType="{x:Type ToggleButton}">
+                  <Border Background="Transparent"/>
+                </ControlTemplate>
+              </ToggleButton.Template>
+            </ToggleButton>
+            <ContentPresenter Margin="12,4,32,4" IsHitTestVisible="False"
+                              VerticalAlignment="Center"
+                              Content="{TemplateBinding SelectionBoxItem}"
+                              ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"/>
+            <Path Data="M 0,0 L 4,4 L 8,0" StrokeThickness="1.4" IsHitTestVisible="False"
+                  Stroke="{TemplateBinding Foreground}" Margin="0,0,12,0"
+                  HorizontalAlignment="Right" VerticalAlignment="Center"/>
+            <Popup x:Name="PART_Popup" Placement="Bottom" Focusable="False"
+                   AllowsTransparency="True"
+                   IsOpen="{TemplateBinding IsDropDownOpen}">
+              <Border x:Name="Drop" CornerRadius="8" BorderThickness="1.5" Padding="0,4"
+                      Margin="0,2,0,0" MinWidth="{Binding ActualWidth,
+                          RelativeSource={RelativeSource TemplatedParent}}"
+                      Background="{DynamicResource ComboBoxDropDownBackground}"
+                      BorderBrush="{DynamicResource ComboBoxDropDownBorderBrush}">
+                <Border.RenderTransform><TranslateTransform/></Border.RenderTransform>
+                <ScrollViewer MaxHeight="{TemplateBinding MaxDropDownHeight}">
+                  <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
+                </ScrollViewer>
+              </Border>
+            </Popup>
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+              <Setter TargetName="Face" Property="Background"
+                      Value="{DynamicResource ComboBoxBackgroundPointerOver}"/>
+            </Trigger>
+            <Trigger Property="IsKeyboardFocusWithin" Value="True">
+              <Setter TargetName="Face" Property="BorderBrush"
+                      Value="{DynamicResource ComboBoxBorderBrushFocused}"/>
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+              <Setter Property="Opacity" Value="0.45"/>
+            </Trigger>
+            <Trigger Property="IsDropDownOpen" Value="True">
+              <Trigger.EnterActions>
+                <BeginStoryboard>
+                  <Storyboard>
+                    <DoubleAnimation Storyboard.TargetName="Drop"
+                        Storyboard.TargetProperty="Opacity"
+                        From="0" To="1" Duration="0:0:0.18"/>
+                    <DoubleAnimation Storyboard.TargetName="Drop"
+                        Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.Y)"
+                        From="-8" To="0" Duration="0:0:0.22">
+                      <DoubleAnimation.EasingFunction>
+                        <CubicEase EasingMode="EaseOut"/>
+                      </DoubleAnimation.EasingFunction>
+                    </DoubleAnimation>
+                  </Storyboard>
+                </BeginStoryboard>
+              </Trigger.EnterActions>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+</ResourceDictionary>
+"""
+
 PILL_STYLE = u"""
     <Style x:Key="Pill" TargetType="Button">
       <Setter Property="Foreground" Value="#FFFFFF"/>
@@ -170,6 +257,8 @@ def apply_theme(window, accent):
     theme = ResourceDictionary()
     theme.Source = Uri(FLUENT_DARK, UriKind.Absolute)
     window.Resources.MergedDictionaries.Add(theme)
+    # after the theme, so this style wins
+    window.Resources.MergedDictionaries.Add(XamlReader.Parse(COMBO_STYLE))
     for key, opacity in ACCENT_BRUSHES:
         brush = SolidColorBrush(Color.FromRgb(*accent))
         brush.Opacity = opacity

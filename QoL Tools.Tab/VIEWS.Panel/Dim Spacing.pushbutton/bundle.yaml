@@ -1,0 +1,5 @@
+title: Attached Groups
+tooltip: Allows to manage attached groups in bulk.
+
+engine:
+  automate: false

@@ -1,2 +1,6 @@
-title: RSM
-tooltip: Manage RSM settings.
+title: Type Marks
+tooltip: Pick family types in a list and number or set their Type Marks.
+context: doc-project
+
+engine:
+  automate: false

@@ -1,23 +1,25 @@
 #! python3
 # -*- coding: utf-8 -*-
-"""Set Type Marks on the types of the selected elements (any model category)."""
+"""Pick family types from a list and number or set their Type Marks."""
+
 import re
 
 import clr
-clr.AddReference("System.Windows.Forms")
-clr.AddReference("System.Drawing")
-from System.Windows.Forms import (Form, Label, TextBox, ComboBox, ComboBoxStyle,
-                                  Button, DialogResult, MessageBox, ScrollBars,
-                                  FormStartPosition, FormBorderStyle)
-from System.Drawing import Point, Size, Font
+clr.AddReference("RevitAPI")
+clr.AddReference("PresentationFramework")
+clr.AddReference("PresentationCore")
+clr.AddReference("WindowsBase")
 
 from Autodesk.Revit.DB import (BuiltInParameter, CategoryType, ElementType,
-                              StorageType, Transaction)
+                              FilteredElementCollector, StorageType, Transaction)
+
+import qol_ui
 
 TITLE = "Type Marks"
 NONE = "(none)"
-NUMBERED = "Number by size: base.1, base.2 ..."
-SAME = "Same mark for all selected types"
+ALL = "All categories"
+NUMBERED = "Number by size (base.1, base.2 ...)"
+SAME = "Same mark for all"
 NO_PATTERN = re.compile(r"(?<![A-Za-z])NO(?![A-Za-z])", re.IGNORECASE)
 
 
@@ -43,6 +45,13 @@ def number_types(rows, base):
     return ordered
 
 
+def matches(row, words, category):
+    if category != ALL and row["category"] != category:
+        return False
+    text = u"{} {} {}".format(row["category"], row["name"], row["old"]).lower()
+    return all(word in text for word in words)
+
+
 # ---------- Revit helpers ----------
 def text_of(param):
     if param is None:
@@ -50,6 +59,12 @@ def text_of(param):
     if param.StorageType == StorageType.String:
         return param.AsString() or ""
     return param.AsValueString() or ""
+
+
+def mm(param):
+    if param is None or param.StorageType != StorageType.Double or not param.HasValue:
+        return None
+    return int(round(param.AsDouble() * 304.8))
 
 
 def read_value(symbol, instances, name, getter):
@@ -65,105 +80,298 @@ def read_value(symbol, instances, name, getter):
     return values.pop() if values else getter(None)
 
 
-def mm(param):
-    if param is None or param.StorageType != StorageType.Double or not param.HasValue:
-        return None
-    return int(round(param.AsDouble() * 304.8))
+def collect_rows(doc, selected_ids):
+    """Every model type with an editable Type Mark, placed or not."""
+    instances = {}
+    for element in FilteredElementCollector(doc).WhereElementIsNotElementType():
+        instances.setdefault(element.GetTypeId().Value, []).append(element)
+
+    preselected = set()
+    for eid in selected_ids:
+        element = doc.GetElement(eid)
+        type_id = eid if isinstance(element, ElementType) else element.GetTypeId()
+        preselected.add(type_id.Value)
+
+    rows = []
+    for symbol in FilteredElementCollector(doc).WhereElementIsElementType():
+        category = symbol.Category
+        if category is None or category.CategoryType != CategoryType.Model:
+            continue
+        param = symbol.get_Parameter(BuiltInParameter.ALL_MODEL_TYPE_MARK)
+        if param is None or param.IsReadOnly:
+            continue
+        type_name = text_of(symbol.get_Parameter(BuiltInParameter.SYMBOL_NAME_PARAM))
+        rows.append({
+            "symbol": symbol, "param": param, "old": text_of(param),
+            "category": category.Name,
+            "name": u"{} : {}".format(symbol.FamilyName, type_name),
+            "instances": instances.get(symbol.Id.Value, []),
+            "checked": symbol.Id.Value in preselected,
+        })
+    rows.sort(key=lambda r: (r["category"], r["name"]))
+    return rows
 
 
-def default_name(names, candidates):
-    for c in candidates:
-        for n in names:
-            if n.lower() == c.lower():
-                return n
-    return None
+# ---------- window ----------
+XAML = u"""
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Type Marks" Width="1040" Height="720" MinWidth="900" MinHeight="520"
+        WindowStartupLocation="CenterScreen" Topmost="True"
+        FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Display"
+        TextOptions.TextRenderingMode="ClearType">
+  <Window.Resources>
+@PILL@
+  </Window.Resources>
+  <DockPanel>
+    <Border x:Name="Footer" DockPanel.Dock="Bottom" Padding="16,10">
+      <DockPanel>
+        <StackPanel x:Name="Buttons" DockPanel.Dock="Right" Orientation="Horizontal"/>
+        <TextBlock x:Name="Status" VerticalAlignment="Center" TextWrapping="Wrap"/>
+      </DockPanel>
+    </Border>
+    <Border DockPanel.Dock="Right" Width="270" Padding="0,16,16,16">
+      <StackPanel>
+        <TextBlock Text="Mode" Margin="0,0,0,4"/>
+        <ComboBox x:Name="Mode"/>
+        <TextBlock Text="Type mark (or base)" Margin="0,12,0,4"/>
+        <TextBox x:Name="Mark"/>
+        <StackPanel x:Name="Sorting">
+          <TextBlock Text="Fire resistance parameter" Margin="0,12,0,4"/>
+          <ComboBox x:Name="Fire"/>
+          <TextBlock Text="Width parameter" Margin="0,12,0,4"/>
+          <ComboBox x:Name="Width"/>
+          <TextBlock Text="Height parameter" Margin="0,12,0,4"/>
+          <ComboBox x:Name="Height"/>
+        </StackPanel>
+      </StackPanel>
+    </Border>
+    <DockPanel Margin="16">
+      <Grid DockPanel.Dock="Top">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*"/><ColumnDefinition Width="220"/>
+        </Grid.ColumnDefinitions>
+        <TextBox x:Name="Search" ToolTip="Search: all words, any order"/>
+        <TextBlock x:Name="Hint" Text="Search family, type or mark" Margin="12,0"
+                   VerticalAlignment="Center" IsHitTestVisible="False" Opacity="0.55"/>
+        <ComboBox x:Name="Category" Grid.Column="1" Margin="8,0,0,0"/>
+      </Grid>
+      <WrapPanel DockPanel.Dock="Top" Margin="0,10">
+        <Button x:Name="CheckShown" Content="Tick all shown" Margin="0,0,8,0"/>
+        <Button x:Name="ClearShown" Content="Untick all shown" Margin="0,0,16,0"/>
+        <CheckBox x:Name="Placed" Content="Placed types only" IsChecked="True"
+                  Margin="0,0,16,0"/>
+        <CheckBox x:Name="Ticked" Content="Show ticked only"/>
+      </WrapPanel>
+      <DockPanel DockPanel.Dock="Top" Margin="34,0,0,4">
+        <TextBlock Text="Category" Width="130" FontWeight="SemiBold"/>
+        <TextBlock Text="Family : Type" Width="340" FontWeight="SemiBold"/>
+        <TextBlock Text="Current" Width="80" FontWeight="SemiBold"/>
+        <TextBlock Text="New" FontWeight="SemiBold"/>
+      </DockPanel>
+      <ListBox x:Name="Types"/>
+    </DockPanel>
+  </DockPanel>
+</Window>"""
 
 
-# ---------- dialogs ----------
-def make_form(width, height):
-    form = Form()
-    form.Text = TITLE
-    form.ClientSize = Size(width, height)
-    form.StartPosition = FormStartPosition.CenterScreen
-    form.FormBorderStyle = FormBorderStyle.FixedDialog
-    form.MaximizeBox = False
-    form.MinimizeBox = False
-    return form
+def show_window(rows):
+    """Return the rows to write (each with 'mark'), or None if cancelled."""
+    import importlib
+    import qol_wpf
+    importlib.reload(qol_wpf)      # CPython may still hold an older copy
+    from System.Windows import TextTrimming, Visibility
+    from System.Windows.Controls import (Button, CheckBox, ListBoxItem,
+                                         Orientation, StackPanel, TextBlock)
+    from System.Windows.Markup import XamlReader
+    from System.Windows.Media import Color, SolidColorBrush
 
+    window = XamlReader.Parse(XAML.replace("@PILL@", qol_wpf.PILL_STYLE))
+    palette = qol_ui.GRAPHITE
 
-def add(form, control, x, y, w, h=24):
-    control.Location = Point(x, y)
-    control.Size = Size(w, h)
-    form.Controls.Add(control)
-    return control
+    def brush(name):
+        return SolidColorBrush(Color.FromRgb(*palette[name]))
 
+    qol_wpf.apply_theme(window, palette["accent"])
+    window.Background, window.Foreground = brush("bg"), brush("text")
+    find = window.FindName
+    find("Footer").Background = brush("footer")
+    answer = {"rows": None}
+    state = {"busy": True}
 
-def add_ok_cancel(form, ok_text, y):
-    ok, cancel = Button(), Button()
-    ok.Text, cancel.Text = ok_text, "Cancel"
-    ok.DialogResult, cancel.DialogResult = DialogResult.OK, DialogResult.Cancel
-    add(form, ok, form.ClientSize.Width - 190, y, 85, 28)
-    add(form, cancel, form.ClientSize.Width - 97, y, 85, 28)
-    form.AcceptButton, form.CancelButton = ok, cancel
+    def safe(handler):
+        def wrapped(sender, args):
+            if state["busy"]:
+                return
+            try:
+                handler()
+            except Exception as error:
+                find("Status").Text = u"Error: {}".format(error)
+        return wrapped
 
-
-def ask_settings(names):
-    form = make_form(440, 240)
-    labels = ["Mode", "Type mark (or base)", "Fire resistance parameter",
-              "Width parameter", "Height parameter"]
-    for i, caption in enumerate(labels):
-        label = Label()
-        label.Text = caption
-        add(form, label, 12, 16 + i * 34, 160)
-
-    def drop_down(items, selected, row):
-        combo = ComboBox()
-        combo.DropDownStyle = ComboBoxStyle.DropDownList
+    def fill(combo, items, selected):
         for item in items:
             combo.Items.Add(item)
         combo.SelectedItem = selected
-        return add(form, combo, 180, 12 + row * 34, 248)
 
-    mode = drop_down([NUMBERED, SAME], NUMBERED, 0)
-    mark = add(form, TextBox(), 180, 46, 248)
-    defaults = [["Fire Rating", "Fire Resistance"], ["Width"], ["Height"]]
-    combos = [drop_down([NONE] + names, default_name(names, c) or NONE, i + 2)
-              for i, c in enumerate(defaults)]
+    names = set()
+    for row in rows:
+        for element in [row["symbol"]] + row["instances"][:1]:
+            names.update(p.Definition.Name for p in element.Parameters)
+    names = sorted(names)
 
-    add_ok_cancel(form, "Preview", 196)
-    if form.ShowDialog() != DialogResult.OK:
-        return None
-    value = mark.Text.strip()
-    if not value:
-        MessageBox.Show("Type a type mark first.", TITLE)
-        return None
-    same = str(mode.SelectedItem) == SAME
-    return [same, value] + [str(c.SelectedItem) for c in combos]
+    def default(*candidates):
+        for candidate in candidates:
+            for name in names:
+                if name.lower() == candidate.lower():
+                    return name
+        return NONE
 
+    fill(find("Mode"), [NUMBERED, SAME], NUMBERED)
+    fill(find("Fire"), [NONE] + names, default("Fire Rating", "Fire Resistance"))
+    fill(find("Width"), [NONE] + names, default("Width"))
+    fill(find("Height"), [NONE] + names, default("Height"))
+    fill(find("Category"), [ALL] + sorted(set(r["category"] for r in rows)), ALL)
 
-def confirm(rows, skipped):
-    form = make_form(820, 430)
-    box = TextBox()
-    box.Multiline = True
-    box.ReadOnly = True
-    box.WordWrap = False
-    box.ScrollBars = ScrollBars.Both
-    box.Font = Font("Consolas", 9.0)
-    line = "{:<10} {:<10} {:<16} {:<14} {:<12} {}"
-    lines = [line.format("New", "Old", "Category", "Size (mm)", "Fire",
-                         "Family : Type")]
-    for r in rows:
-        size = "{}x{}".format(*["-" if v is None else v
-                                for v in (r["width"], r["height"])])
-        lines.append(line.format(r["mark"], r["old"], r["category"], size,
-                                 r["fire"], r["name"]))
-    if skipped:
-        lines += ["", "Skipped (no editable Type Mark):"] + sorted(skipped)
-    box.Text = "\r\n".join(lines)
-    add(form, box, 12, 12, 796, 370)
-    add_ok_cancel(form, "Apply", 392)
-    box.Select(0, 0)
-    return form.ShowDialog() == DialogResult.OK
+    def cell(text, width=None):
+        block = TextBlock()
+        block.Text = text
+        block.TextTrimming = TextTrimming.CharacterEllipsis
+        if width:
+            block.Width = width
+        return block
+
+    def build_item(row):
+        line = StackPanel()
+        line.Orientation = Orientation.Horizontal
+        row["new_cell"] = cell(u"")
+        row["new_cell"].Foreground = brush("accent")
+        name = cell(row["name"], 340)
+        name.ToolTip = row["name"]
+        for part in (cell(row["category"], 130), name, cell(row["old"], 80),
+                     row["new_cell"]):
+            line.Children.Add(part)
+        box = CheckBox()
+        box.Content = line
+        box.IsChecked = row["checked"]
+
+        def toggled(sender, args):
+            row["checked"] = bool(sender.IsChecked)
+            safe(recalculate)(sender, args)
+
+        box.Checked += toggled
+        box.Unchecked += toggled
+        item = ListBoxItem()
+        item.Content = box
+        row["box"], row["item"] = box, item
+
+    def shown_rows():
+        words = find("Search").Text.lower().split()
+        category = str(find("Category").SelectedItem)
+        placed = bool(find("Placed").IsChecked)
+        ticked = bool(find("Ticked").IsChecked)
+        return [r for r in rows
+                if matches(r, words, category)
+                and (r["checked"] or not ticked)
+                and (r["checked"] or r["instances"] or not placed)]
+
+    def refresh_list():
+        find("Hint").Visibility = (Visibility.Collapsed if find("Search").Text
+                                   else Visibility.Visible)
+        items = find("Types").Items
+        items.Clear()
+        for row in shown_rows():
+            items.Add(row["item"])
+
+    def recalculate():
+        same = str(find("Mode").SelectedItem) == SAME
+        find("Sorting").Visibility = (Visibility.Collapsed if same
+                                      else Visibility.Visible)
+        value = find("Mark").Text.strip()
+        chosen, problems = [], []
+        for row in rows:
+            row["new_cell"].Text = u""
+            row.pop("mark", None)
+            if not row["checked"]:
+                continue
+            chosen.append(row)
+            if same:
+                row["mark"] = value
+                continue
+            try:
+                args = (row["symbol"], row["instances"])
+                row["fire"] = read_value(*args, str(find("Fire").SelectedItem),
+                                         text_of).strip()
+                row["width"] = read_value(*args, str(find("Width").SelectedItem), mm)
+                row["height"] = read_value(*args, str(find("Height").SelectedItem), mm)
+            except ValueError as error:
+                problems.append(u"{}: {}".format(row["name"], error))
+                row["new_cell"].Text = u"?"
+
+        # any unreadable type would shift the numbers, so show none
+        if value and not problems:
+            if not same:
+                number_types(chosen, value.rstrip("."))
+            for row in chosen:
+                row["new_cell"].Text = row["mark"]
+
+        ready = bool(chosen and value and not problems)
+        state["apply"].IsEnabled = ready
+        state["apply"].Opacity = 1.0 if ready else 0.45
+        find("Status").Text = (problems[0] if problems else
+                               u"{} type(s) ticked".format(len(chosen)))
+
+    def set_shown(checked):
+        shown = shown_rows()
+        state["busy"] = True
+        for row in shown:
+            row["checked"] = checked
+            row["box"].IsChecked = checked
+        state["busy"] = False
+        refresh_list()
+        recalculate()
+
+    def apply(sender, args):
+        answer["rows"] = [r for r in rows if r["checked"]]
+        window.Close()
+
+    def cancel(sender, args):
+        window.Close()
+
+    for caption, role, handler in (("Cancel", "refuse", cancel),
+                                   ("Apply", "approve", apply)):
+        button = Button()
+        button.Content = caption
+        button.Style = window.FindResource("Pill")
+        button.Background = brush(role)
+        button.BorderBrush = brush(role + "_border")
+        button.IsDefault = role == "approve"
+        button.IsCancel = role == "refuse"
+        button.Click += handler
+        find("Buttons").Children.Add(button)
+        if role == "approve":
+            state["apply"] = button
+
+    for row in rows:
+        build_item(row)
+
+    find("Search").TextChanged += safe(refresh_list)
+    find("Category").SelectionChanged += safe(refresh_list)
+    for name in ("Placed", "Ticked"):
+        find(name).Checked += safe(refresh_list)
+        find(name).Unchecked += safe(refresh_list)
+    for name in ("Mode", "Fire", "Width", "Height"):
+        find(name).SelectionChanged += safe(recalculate)
+    find("Mark").TextChanged += safe(recalculate)
+    find("CheckShown").Click += safe(lambda: set_shown(True))
+    find("ClearShown").Click += safe(lambda: set_shown(False))
+
+    state["busy"] = False
+    refresh_list()
+    recalculate()
+    window.ShowDialog()
+    return answer["rows"]
 
 
 # ---------- main ----------
@@ -171,82 +379,28 @@ def main():
     uidoc = __revit__.ActiveUIDocument
     doc = uidoc.Document
 
-    types, instances, skipped = {}, {}, set()
-    for eid in uidoc.Selection.GetElementIds():
-        element = doc.GetElement(eid)
-        # Types picked in the Project Browser are already types
-        is_type = isinstance(element, ElementType)
-        symbol = element if is_type else doc.GetElement(element.GetTypeId())
-        if symbol is None:
-            continue
-        category = symbol.Category
-        if category is None or category.CategoryType != CategoryType.Model:
-            continue
-        types[symbol.Id.Value] = symbol
-        found = instances.setdefault(symbol.Id.Value, [])
-        if not is_type:
-            found.append(element)
-
-    rows, names = [], set()
-    for key, symbol in types.items():
-        type_name = text_of(symbol.get_Parameter(BuiltInParameter.SYMBOL_NAME_PARAM))
-        name = "{} : {}".format(symbol.FamilyName, type_name)
-        mark_param = symbol.get_Parameter(BuiltInParameter.ALL_MODEL_TYPE_MARK)
-        if mark_param is None or mark_param.IsReadOnly:
-            skipped.add(name)
-            continue
-        for element in [symbol] + instances[key][:1]:
-            names.update(p.Definition.Name for p in element.Parameters)
-        rows.append({"key": key, "symbol": symbol, "name": name,
-                     "category": symbol.Category.Name,
-                     "old": text_of(mark_param), "param": mark_param})
-
+    rows = collect_rows(doc, uidoc.Selection.GetElementIds())
     if not rows:
-        MessageBox.Show("Select elements that have a Type Mark, then run the tool.",
-                        TITLE)
+        qol_ui.message("No model types with an editable Type Mark were found.", TITLE)
         return
 
-    settings = ask_settings(sorted(names))
-    if settings is None:
-        return
-    same, value, fire_name, width_name, height_name = settings
-
-    problems = []
-    for r in rows:
-        try:
-            args = (r["symbol"], instances[r["key"]])
-            r["fire"] = read_value(*args, fire_name, text_of).strip()
-            r["width"] = read_value(*args, width_name, mm)
-            r["height"] = read_value(*args, height_name, mm)
-        except ValueError as error:
-            if not same:
-                problems.append("{}: {}".format(r["name"], error))
-            r.update(fire="", width=None, height=None)
-
-    # Stop on any problem, otherwise the numbering would shift
-    if problems:
-        MessageBox.Show("Nothing was changed:\n\n" + "\n".join(problems[:20]), TITLE)
-        return
-
-    if same:
-        for r in rows:
-            r["mark"] = value
-        rows.sort(key=lambda r: (r["category"], r["name"]))
-    else:
-        rows = number_types(rows, value.rstrip("."))
-    if not confirm(rows, skipped):
+    chosen = show_window(rows)
+    if not chosen:
         return
 
     transaction = Transaction(doc, TITLE)
     transaction.Start()
     try:
-        for r in rows:
-            r["param"].Set(r["mark"])
+        for row in chosen:
+            row["param"].Set(row["mark"])
         transaction.Commit()
     except Exception:
         transaction.RollBack()
         raise
+    qol_ui.message("Type Mark set on {} type(s).".format(len(chosen)), TITLE)
 
 
-if __name__ == "__main__":
+try:
     main()
+except Exception as error:
+    qol_ui.message("Type Marks failed:\n{}".format(error), TITLE)

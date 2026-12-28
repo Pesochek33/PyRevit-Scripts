@@ -496,6 +496,17 @@ def ask_settings(sheet, items):
                            "View Name (A-Z)", "View Name (Z-A)",
                            "Current Position (auto)"])
 
+    # Matrix-only toggle: pressed = fill left to right, released = top to bottom.
+    fill_toggle = WF.CheckBox()
+    fill_toggle.Appearance = WF.Appearance.Button
+    fill_toggle.TextAlign = SD.ContentAlignment.MiddleCenter
+    fill_toggle.Text = u"Fill: left \u2192 right"
+    fill_toggle.Checked = True
+    fill_toggle.Location = SD.Point(234, 286)
+    fill_toggle.Size = SD.Size(144, 26)
+    fill_toggle.Visible = False
+    form.Controls.Add(fill_toggle)
+
     anchor_panel = WF.GroupBox()
     anchor_panel.Text = "Title position"
     anchor_panel.Location = SD.Point(20, 448)
@@ -578,17 +589,19 @@ def ask_settings(sheet, items):
             "v_gap": controls["v_gap"].value,
             "title_gap": controls["title_gap"].value,
             "columns": controls["columns"].value,
+            "fill_lr": bool(fill_toggle.Checked),
         }
 
     def arrange(settings):
         columns_now = settings["columns"]
+        fill_lr = settings["fill_lr"]
         if settings["layout"] == "Matrix" and settings["sort"] == "Current Position (auto)":
-            ordered = qol_layout.order_rows_by_position(items, columns_now)
+            ordered = qol_layout.order_rows_by_position(items, columns_now, fill_lr)
         else:
             ordered = sort_viewports(items, settings["sort"], settings["layout"])
         centres = qol_layout.plan(
             ordered, settings["layout"], settings["h_gap"] / 304.8,
-            settings["v_gap"] / 304.8, columns_now)
+            settings["v_gap"] / 304.8, columns_now, fill_lr)
         if place["center"] is not None:
             centres = qol_layout.move_block_to(ordered, centres, place["center"])
         return ordered, centres
@@ -597,10 +610,22 @@ def ask_settings(sheet, items):
         if len(controls) < 5:
             return
         layout = str(layout_box.SelectedItem)
+        matrix = layout == "Matrix"
         controls["h_gap"].set_enabled(layout != "Vertical")
         controls["v_gap"].set_enabled(layout != "Horizontal")
-        controls["columns"].set_enabled(layout == "Matrix")
-        controls["rows"].set_enabled(layout == "Matrix")
+        controls["columns"].set_enabled(matrix)
+        controls["rows"].set_enabled(matrix)
+        fill_toggle.Visible = matrix
+        if fill_toggle.Checked:
+            fill_toggle.Text = u"Fill: left \u2192 right"
+            fill_toggle.ForeColor = qol_ui.color("approve_text")
+            matrix_hint.Text = ("Matrix fills left to right, then top to bottom, "
+                                "in the sort order.")
+        else:
+            fill_toggle.Text = u"Fill: top \u2193 bottom"
+            fill_toggle.ForeColor = qol_ui.color("text")
+            matrix_hint.Text = ("Matrix fills top to bottom, then left to right, "
+                                "in the sort order.")
         preview.Invalidate()
 
     def columns_changed():
@@ -628,8 +653,9 @@ def ask_settings(sheet, items):
     slider("columns", "Columns", 318, 1, count, 1, columns, "", columns_changed)
     slider("rows", "Rows", 354, 1, count, 1,
            qol_layout.matrix_shape(count, columns=columns)[1], "", rows_changed)
-    text(form, "Matrix fills left to right, then top to bottom, in the sort order.",
-         22, 392, 380, 40, muted=True)
+    matrix_hint = text(
+        form, "Matrix fills left to right, then top to bottom, in the sort order.",
+        22, 392, 380, 40, muted=True)
 
     def paint(sender, e):
         g = e.Graphics
@@ -854,6 +880,7 @@ def ask_settings(sheet, items):
 
     layout_box.SelectedIndexChanged += refresh
     sort_box.SelectedIndexChanged += refresh
+    fill_toggle.CheckedChanged += refresh
     for radio in anchors:
         radio.CheckedChanged += refresh
 

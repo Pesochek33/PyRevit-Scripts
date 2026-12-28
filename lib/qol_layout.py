@@ -16,9 +16,22 @@ def matrix_shape(count, columns=None, rows=None):
     return (count + rows - 1) // rows, rows
 
 
-def order_rows_by_position(items, columns):
-    """'Current position' order for a matrix: rows top-down, then left-right.
+def order_rows_by_position(items, columns, left_to_right=True):
+    """'Current position' order for a matrix.
+
+    left_to_right=True: rows top-down, then left-right within each row.
+    left_to_right=False: columns left-right, then top-down within each column.
     items need 'x' and 'y' centre values."""
+    if not left_to_right:
+        base, extra = divmod(len(items), max(1, int(columns)))
+        by_width = sorted(items, key=lambda i: i["x"])
+        result = []
+        start = 0
+        for column in range(max(1, int(columns))):
+            size = base + (1 if column < extra else 0)
+            result.extend(sorted(by_width[start:start + size], key=lambda i: -i["y"]))
+            start += size
+        return result
     by_height = sorted(items, key=lambda i: -i["y"])
     result = []
     for start in range(0, len(by_height), columns):
@@ -26,9 +39,11 @@ def order_rows_by_position(items, columns):
     return result
 
 
-def plan(items, layout, h_gap, v_gap, columns=1):
+def plan(items, layout, h_gap, v_gap, columns=1, left_to_right=True):
     """[(centre x, centre y)] for items already in order.
-    items need width, height, x, y. layout: Horizontal, Vertical or Matrix."""
+    items need width, height, x, y. layout: Horizontal, Vertical or Matrix.
+    Matrix fills rows left to right when left_to_right is True (the default),
+    otherwise columns top to bottom."""
     if not items:
         return []
     left = min(i["x"] - i["width"] / 2.0 for i in items)
@@ -48,12 +63,24 @@ def plan(items, layout, h_gap, v_gap, columns=1):
             top -= item["height"] + v_gap
     else:
         columns, rows = matrix_shape(len(items), columns=columns)
-        widths = [max([items[n]["width"] for n in range(c, len(items), columns)])
-                  for c in range(columns)]
-        heights = [max(i["height"] for i in items[r * columns:(r + 1) * columns])
-                   for r in range(rows)]
-        for index, item in enumerate(items):
-            row, column = divmod(index, columns)
+        if left_to_right:
+            # row-major: across a row, then the next row down
+            slots = [divmod(index, columns) for index in range(len(items))]
+        else:
+            # column-major: down a column, then the next column right.
+            # Every listed column gets a share of the items; when count does
+            # not divide evenly the left-hand columns take the extra one.
+            slots = []
+            base, extra = divmod(len(items), columns)
+            for column in range(columns):
+                for row in range(base + (1 if column < extra else 0)):
+                    slots.append((row, column))
+        widths = [0.0] * columns
+        heights = [0.0] * rows
+        for item, (row, column) in zip(items, slots):
+            widths[column] = max(widths[column], item["width"])
+            heights[row] = max(heights[row], item["height"])
+        for item, (row, column) in zip(items, slots):
             x = left + sum(widths[:column]) + h_gap * column + widths[column] / 2.0
             y = top - sum(heights[:row]) - v_gap * row - heights[row] / 2.0
             result.append((x, y))

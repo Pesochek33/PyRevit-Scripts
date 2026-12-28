@@ -177,6 +177,10 @@ TOOLS = [
             "(A-Z / Z-A) or Current Position (auto). The first view in that order "
             "goes to the left (Horizontal) or top (Vertical) position; Matrix "
             "fills left to right, then top to bottom.",
+            "When Arrangement is Matrix, a toggle button appears under Sort "
+            "order to switch the matrix fill direction: on fills left to right "
+            "then top to bottom (default), off fills top to bottom then left to "
+            "right.",
             "Adjust the Horizontal gap and Vertical gap sliders (0-100 mm, "
             "default 30 mm). For Matrix, also set Columns and Rows - the two stay "
             "in sync.",
@@ -200,7 +204,8 @@ TOOLS = [
             "Only placed viewports on the active sheet are accepted, and at least "
             "two valid viewports are needed.",
             "Matrix with Current Position (auto) orders the rows by where the "
-            "views already sit.",
+            "views already sit; with the fill toggle off it orders the columns "
+            "instead.",
             "Viewports without a displayed title label are skipped when placing "
             "titles.",
             "All moves happen in one Revit transaction, so a single Ctrl+Z undoes "

@@ -17,6 +17,7 @@ from System.Windows import (HorizontalAlignment, SystemParameters, TextAlignment
                             Thickness, VerticalAlignment, Visibility)
 from System.Windows.Controls import (Button, Canvas, ComboBox, Dock, DockPanel,
                                      Slider, TextBlock)
+from System.Windows.Controls.Primitives import ToggleButton
 from System.Windows.Input import Cursors, Keyboard, ModifierKeys, MouseButton
 from System.Windows.Interop import WindowInteropHelper
 from System.Windows.Markup import XamlReader
@@ -30,6 +31,8 @@ import qol_wpf
 SORT_MODES = ("Detail Number (ascending)", "Detail Number (descending)",
               "View Name (A-Z)", "View Name (Z-A)", "Current Position (auto)")
 LAYOUTS = ("Horizontal", "Vertical", "Matrix")
+FILL_LEFT_TO_RIGHT = u"Matrix fill: left \u2192 right"
+FILL_TOP_TO_BOTTOM = u"Matrix fill: top \u2193 bottom"
 
 XAML = u"""
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -253,16 +256,19 @@ def ask_settings(sheet_number, items, frames, sort_viewports, title_target):
             "v_gap": controls["v_gap"].value,
             "title_gap": controls["title_gap"].value,
             "columns": controls["columns"].value,
+            "fill_lr": bool(fill_toggle.IsChecked),
         }
 
     def arrange(settings):
+        fill_lr = settings["fill_lr"]
         if settings["layout"] == "Matrix" and settings["sort"] == "Current Position (auto)":
-            ordered = qol_layout.order_rows_by_position(items, settings["columns"])
+            ordered = qol_layout.order_rows_by_position(
+                items, settings["columns"], fill_lr)
         else:
             ordered = sort_viewports(items, settings["sort"], settings["layout"])
         centres = qol_layout.plan(
             ordered, settings["layout"], settings["h_gap"] / 304.8,
-            settings["v_gap"] / 304.8, settings["columns"])
+            settings["v_gap"] / 304.8, settings["columns"], fill_lr)
         if place["center"] is not None:
             centres = qol_layout.move_block_to(ordered, centres, place["center"])
         return ordered, centres
@@ -389,10 +395,17 @@ def ask_settings(sheet_number, items, frames, sort_viewports, title_target):
         if not ready["value"]:
             return
         layout = LAYOUTS[layout_box.SelectedIndex]
+        matrix = layout == "Matrix"
         controls["h_gap"].enable(layout != "Vertical")
         controls["v_gap"].enable(layout != "Horizontal")
-        controls["columns"].enable(layout == "Matrix")
-        controls["rows"].enable(layout == "Matrix")
+        controls["columns"].enable(matrix)
+        controls["rows"].enable(matrix)
+        fill_toggle.Visibility = Visibility.Visible if matrix else Visibility.Collapsed
+        render()
+
+    def fill_changed(sender=None, args=None):
+        fill_toggle.Content = (FILL_LEFT_TO_RIGHT if bool(fill_toggle.IsChecked)
+                               else FILL_TOP_TO_BOTTOM)
         render()
 
     def columns_changed():
@@ -420,6 +433,17 @@ def ask_settings(sheet_number, items, frames, sort_viewports, title_target):
     page.Children.Add(info)
     layout_box = _combo(page, "Arrangement", LAYOUTS)
     sort_box = _combo(page, "Sort order", SORT_MODES)
+    # Matrix-only toggle: pressed = fill left to right, released = top to bottom.
+    fill_toggle = ToggleButton()
+    fill_toggle.Content = FILL_LEFT_TO_RIGHT
+    fill_toggle.IsChecked = True
+    fill_toggle.HorizontalAlignment = HorizontalAlignment.Stretch
+    fill_toggle.Height = 32
+    fill_toggle.Margin = Thickness(0, 12, 0, 0)
+    fill_toggle.Visibility = Visibility.Collapsed
+    fill_toggle.ToolTip = ("Matrix fill direction: left to right, then top to bottom "
+                           "when on; top to bottom, then left to right when off.")
+    page.Children.Add(fill_toggle)
     controls["h_gap"] = _SliderRow(page, "Horizontal gap", 0, 100, 5, 30, " mm", refresh)
     controls["v_gap"] = _SliderRow(page, "Vertical gap", 0, 100, 5, 30, " mm", refresh)
     controls["columns"] = _SliderRow(page, "Matrix columns", 1, count, 1, columns,
@@ -539,6 +563,8 @@ def ask_settings(sheet_number, items, frames, sort_viewports, title_target):
 
     for box in (layout_box, sort_box, frame_box):
         box.SelectionChanged += _safe(refresh)
+    fill_toggle.Checked += _safe(fill_changed)
+    fill_toggle.Unchecked += _safe(fill_changed)
     for radio in anchors:
         radio.Checked += _safe(refresh)
     find("NavArrange").Checked += _safe(show_page)

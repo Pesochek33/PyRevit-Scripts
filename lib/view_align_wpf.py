@@ -11,7 +11,6 @@ import clr
 clr.AddReference("PresentationFramework")
 clr.AddReference("PresentationCore")
 clr.AddReference("WindowsBase")
-clr.AddReference("PresentationFramework.Fluent")
 
 from System.Diagnostics import Process
 from System.Windows import (HorizontalAlignment, SystemParameters, TextAlignment, TextTrimming,
@@ -36,33 +35,33 @@ XAML = u"""
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Width="1180" Height="720" MinWidth="900" MinHeight="560"
-        WindowStartupLocation="CenterScreen" Topmost="True"
+        WindowStartupLocation="CenterScreen"
         FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True"
         TextOptions.TextFormattingMode="Display"
         TextOptions.TextRenderingMode="ClearType">
   <Window.Resources>
 @PILL@
     <Style x:Key="Choice" TargetType="RadioButton">
-      <Setter Property="Foreground" Value="#F2F2F2"/>
-      <Setter Property="Background" Value="#2A2A2A"/>
+      <Setter Property="Foreground" Value="#D3C6AA"/>
+      <Setter Property="Background" Value="#3D484D"/>
       <Setter Property="Margin" Value="3"/>
       <Setter Property="Height" Value="40"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="RadioButton">
             <Border x:Name="Face" CornerRadius="8" BorderThickness="2"
-                    Background="{TemplateBinding Background}" BorderBrush="#454545">
+                    Background="{TemplateBinding Background}" BorderBrush="#475258">
               <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="Face" Property="Background" Value="#454545"/>
+                <Setter TargetName="Face" Property="Background" Value="#475258"/>
               </Trigger>
               <Trigger Property="IsChecked" Value="True">
-                <Setter TargetName="Face" Property="BorderBrush" Value="#FFA641"/>
+                <Setter TargetName="Face" Property="BorderBrush" Value="#A7C080"/>
               </Trigger>
               <Trigger Property="IsKeyboardFocused" Value="True">
-                <Setter TargetName="Face" Property="BorderBrush" Value="#F2F2F2"/>
+                <Setter TargetName="Face" Property="BorderBrush" Value="#D3C6AA"/>
               </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -71,14 +70,14 @@ XAML = u"""
     </Style>
   </Window.Resources>
   <DockPanel>
-    <Border x:Name="Footer" DockPanel.Dock="Bottom" Padding="16,12" Background="#222523">
+    <Border x:Name="Footer" DockPanel.Dock="Bottom" Padding="16,12" Background="#2F383D">
       <DockPanel>
         <StackPanel x:Name="Buttons" DockPanel.Dock="Right" Orientation="Horizontal"/>
         <TextBlock x:Name="Warning" VerticalAlignment="Center" TextWrapping="Wrap"
-                   Foreground="#B8B8B8"/>
+                   Foreground="#9DA9A0"/>
       </DockPanel>
     </Border>
-    <Border DockPanel.Dock="Left" Width="128" Background="#202020" Padding="6,12">
+    <Border DockPanel.Dock="Left" Width="128" Background="#333C43" Padding="6,12">
       <StackPanel>
         <RadioButton x:Name="NavArrange" GroupName="page" IsChecked="True"
                      Style="{StaticResource Choice}" Height="56" Content="Arrange"/>
@@ -109,10 +108,10 @@ XAML = u"""
     <DockPanel Margin="0,12,12,12">
       <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
         <StackPanel x:Name="PreviewButtons" DockPanel.Dock="Right" Orientation="Horizontal"/>
-        <TextBlock VerticalAlignment="Center" Foreground="#B8B8B8" TextTrimming="CharacterEllipsis"
+        <TextBlock VerticalAlignment="Center" Foreground="#9DA9A0" TextTrimming="CharacterEllipsis"
                    Text="Drag views to move  |  Wheel: zoom  |  Drag empty: pan  |  Ctrl: no snapping"/>
       </DockPanel>
-      <Border x:Name="Surface" CornerRadius="8" Background="#2A2A2A" ClipToBounds="True">
+      <Border x:Name="Surface" CornerRadius="8" Background="#3D484D" ClipToBounds="True">
         <Canvas x:Name="Preview"/>
       </Border>
     </DockPanel>
@@ -223,8 +222,8 @@ def ask_settings(sheet_number, items, frames, sort_viewports, title_target):
     columns = int(math.ceil(math.sqrt(count)))
     frame_names = list(frames.keys())
 
-    window = XamlReader.Parse(XAML)
-    qol_wpf.apply_theme(window, palette["accent"])
+    window = XamlReader.Parse(qol_wpf.themed_xaml(XAML, palette))
+    qol_wpf.apply_theme(window, palette["accent"], palette["text"])
     window.Title = u"Viewport Aligner - " + sheet_number
     window.Background = _brush(palette["bg"])
     window.Foreground = _brush(palette["text"])
@@ -352,7 +351,7 @@ def ask_settings(sheet_number, items, frames, sort_viewports, title_target):
             if tag is not None:
                 add_rect(rect(tag), fill=_brush(palette["muted"]))
 
-        # Sheet centre lines: solid orange while the block sits on them.
+        # Sheet centre lines: solid green while the block sits on them.
         block = qol_layout.block_bounds(ordered, centres)
         tolerance = 0.75 / max(scale, 1e-9)
         frame_cx = (paper["left"] + paper["right"]) / 2.0

@@ -1,3 +1,6 @@
 title: Wall Compliance
-tooltip: Check walls against level-specific client profiles, then select or isolate the results.
+tooltip: Check walls against per-level client profiles.
 context: doc-project
+
+engine:
+  automate: false

@@ -8,11 +8,10 @@ import clr
 clr.AddReference("PresentationFramework")
 clr.AddReference("PresentationCore")
 clr.AddReference("WindowsBase")
-clr.AddReference("PresentationFramework.Fluent")
 
 from System import Uri, UriKind
 from System.Diagnostics import Process
-from System.Windows import ResourceDictionary, Visibility
+from System.Windows import ResourceDictionary, SystemParameters, Visibility
 from System.Windows.Interop import WindowInteropHelper
 from System.Windows.Markup import XamlReader
 
@@ -89,6 +88,119 @@ ACCENT_BRUSHES = (
     ("TextControlElevationBorderFocusedBrush", 1.0),
     ("TextControlBorderBrushFocused", 1.0),
 )
+
+# Fluent paints standard control text (buttons, list rows, combo boxes, check
+# boxes, text boxes...) with these brushes, which default to pure white. Point
+# them at the palette text colour so it reads as warm sand instead. Colours are
+# mapped by role: primary/pressed states become the text colour, while muted
+# hints, placeholders and disabled states keep their Fluent grey.
+TEXT_BRUSHES = (
+    "TextFillColorPrimaryBrush",
+    "ButtonForeground", "ButtonForegroundPointerOver", "ButtonForegroundPressed",
+    "RepeatButtonForeground", "RepeatButtonForegroundPressed",
+    "CheckBoxForegroundUnchecked", "RadioButtonForeground",
+    "ComboBoxForeground", "ComboBoxForegroundPointerOver", "ComboBoxForegroundPressed",
+    "ComboBoxForegroundFocused", "ComboBoxForegroundFocusedPressed",
+    "ComboBoxDropDownForeground", "ComboBoxDropDownGlyphForeground",
+    "ComboBoxDropDownGlyphForegroundFocused", "ComboBoxDropDownGlyphForegroundFocusedPressed",
+    "ComboBoxEditableDropDownGlyphForeground",
+    "ComboBoxItemForeground", "ComboBoxItemForegroundSelected",
+    "ListBoxItemForeground", "ListBoxItemSelectedForegroundThemeBrush",
+    "ListViewItemForeground", "TreeViewItemForeground",
+    "TextControlForeground", "TextControlForegroundPointerOver", "TextControlForegroundFocused",
+    "TextControlButtonForeground", "TextControlButtonForegroundPointerOver",
+    "TextControlButtonForegroundPressed",
+    "LabelForeground", "GroupBoxHeaderForeground", "ExpanderHeaderForeground",
+    "ToolTipForeground", "ToolTipForegroundBrush",
+    "MenuBarForeground", "ContextMenuForeground",
+    "DataGridColumnHeaderForeground", "GridViewColumnHeaderForeground",
+    "DatePickerForeground", "DatePickerTextBoxForeground",
+    "CalendarViewForeground", "CalendarViewNavigationButtonForeground",
+    "CardForeground", "CardForegroundPointerOver", "CardForegroundPressed",
+    "ToggleButtonForeground", "ToggleButtonForegroundPressed",
+    "ToggleSwitchContentForeground",
+    "WindowForeground", "PageForeground", "NavigationWindowForeground", "FrameForeground",
+)
+
+# XAML colours that mirror Graphite palette keys. themed_xaml() swaps them for
+# the live palette values so a palette change only has to touch qol_ui.GRAPHITE.
+HEX_KEYS = {
+    "#2D353B": "bg",
+    "#2F383D": "footer",
+    "#333C43": "panel",
+    "#343F44": "panel_alt",
+    "#3D484D": "field",
+    "#475258": "border",
+    "#D3C6AA": "text",
+    "#9DA9A0": "muted",
+    "#A7C080": "accent",
+    "#1F2628": "approve_text",
+    "#CFE0AD": "approve_border",
+}
+
+
+def available():
+    """True when the WPF Fluent theme (.NET 9 or newer) is usable."""
+    try:
+        from System import Environment
+        return int(Environment.Version.Major) >= 9
+    except Exception:
+        return False
+
+
+def _hex(rgb):
+    return u"#{:02X}{:02X}{:02X}".format(int(rgb[0]), int(rgb[1]), int(rgb[2]))
+
+
+def themed_xaml(xaml, palette):
+    """Replace palette-mirroring hex colours in XAML with the live palette."""
+    for old, key in HEX_KEYS.items():
+        if key in palette:
+            xaml = xaml.replace(old, _hex(palette[key]))
+    return xaml
+
+
+def own(window):
+    """Attach a WPF window to the Revit main window.
+
+    An owned window stays above Revit without floating above other apps, so
+    the XAML should not need Topmost. Returns the window for chaining.
+    """
+    try:
+        handle = Process.GetCurrentProcess().MainWindowHandle
+        if handle is not None and int(handle.ToInt64()) != 0:
+            WindowInteropHelper(window).Owner = handle
+    except Exception:
+        pass
+    return window
+
+
+def fit_window(window, margin=48.0):
+    """Keep a WPF window inside the work area on small or scaled screens."""
+    try:
+        area = SystemParameters.WorkArea
+        max_w = max(360.0, float(area.Width) - margin)
+        max_h = max(260.0, float(area.Height) - margin)
+        try:
+            if float(window.MinWidth) > max_w:
+                window.MinWidth = max_w
+            if float(window.MinHeight) > max_h:
+                window.MinHeight = max_h
+        except Exception:
+            pass
+        for name, maximum in (("Width", max_w), ("Height", max_h)):
+            try:
+                value = float(getattr(window, name))
+            except Exception:
+                continue
+            if value != value:          # NaN: SizeToContent or not set
+                continue
+            if value > maximum:
+                setattr(window, name, maximum)
+    except Exception:
+        pass
+    return window
+
 
 # Replaces the Fluent dropdown, which drops in from 90 px above and looks bouncy.
 COMBO_STYLE = u"""
@@ -179,7 +291,7 @@ COMBO_STYLE = u"""
 
 PILL_STYLE = u"""
     <Style x:Key="Pill" TargetType="Button">
-      <Setter Property="Foreground" Value="#FFFFFF"/>
+      <Setter Property="Foreground" Value="#1F2628"/>
       <Setter Property="FontWeight" Value="Bold"/>
       <Setter Property="MinWidth" Value="88"/>
       <Setter Property="Height" Value="32"/>
@@ -201,7 +313,7 @@ PILL_STYLE = u"""
                 <Setter TargetName="Face" Property="Opacity" Value="0.72"/>
               </Trigger>
               <Trigger Property="IsKeyboardFocused" Value="True">
-                <Setter TargetName="Face" Property="BorderBrush" Value="#F2F2F2"/>
+                <Setter TargetName="Face" Property="BorderBrush" Value="#D3C6AA"/>
               </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -216,7 +328,7 @@ XAML = u"""
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Width="480" SizeToContent="Height" ResizeMode="NoResize"
-        WindowStartupLocation="CenterScreen" Topmost="True"
+        WindowStartupLocation="CenterScreen"
         FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True"
         TextOptions.TextFormattingMode="Display"
         TextOptions.TextRenderingMode="ClearType"
@@ -251,18 +363,39 @@ def _brush(rgb):
     return SolidColorBrush(Color.FromRgb(*rgb))
 
 
-def apply_theme(window, accent):
-    """Fluent dark for this window only, in our orange instead of the Windows accent."""
+def apply_theme(window, accent, text=None):
+    """Fluent dark for this window only, in the QoL green accent instead of the Windows accent.
+
+    Returns True when the Fluent dictionary was applied. On .NET older than 9
+    the theme cannot load, so the window keeps its explicitly set colours.
+    """
+    if not available():
+        return False
     from System.Windows.Media import Color, SolidColorBrush
-    theme = ResourceDictionary()
-    theme.Source = Uri(FLUENT_DARK, UriKind.Absolute)
-    window.Resources.MergedDictionaries.Add(theme)
-    # custom COMBO_STYLE switched off: use the standard Fluent dropdown
-    # window.Resources.MergedDictionaries.Add(XamlReader.Parse(COMBO_STYLE))
-    for key, opacity in ACCENT_BRUSHES:
-        brush = SolidColorBrush(Color.FromRgb(*accent))
-        brush.Opacity = opacity
-        window.Resources[key] = brush
+    try:
+        clr.AddReference("PresentationFramework.Fluent")
+    except Exception as error:
+        print("QoL Tools: Fluent theme unavailable ({})".format(error))
+        return False
+    if text is None:
+        text = (211, 198, 170)
+    try:
+        theme = ResourceDictionary()
+        theme.Source = Uri(FLUENT_DARK, UriKind.Absolute)
+        window.Resources.MergedDictionaries.Add(theme)
+        # custom COMBO_STYLE switched off: use the standard Fluent dropdown
+        # window.Resources.MergedDictionaries.Add(XamlReader.Parse(COMBO_STYLE))
+        for key, opacity in ACCENT_BRUSHES:
+            brush = SolidColorBrush(Color.FromRgb(*accent))
+            brush.Opacity = opacity
+            window.Resources[key] = brush
+        text_brush = SolidColorBrush(Color.FromRgb(*text))
+        for key in TEXT_BRUSHES:
+            window.Resources[key] = text_brush
+    except Exception as error:
+        print("QoL Tools: Fluent theme failed ({})".format(error))
+        return False
+    return True
 
 
 def build(text, title, buttons, icon_symbol, palette):
@@ -272,9 +405,9 @@ def build(text, title, buttons, icon_symbol, palette):
     """
     from System.Windows.Controls import Button
 
-    window = XamlReader.Parse(XAML)
+    window = XamlReader.Parse(themed_xaml(XAML.replace("@PILL@", PILL_STYLE), palette))
 
-    apply_theme(window, palette["accent"])
+    apply_theme(window, palette["accent"], palette["text"])
 
     window.Title = str(title)
     window.Background = _brush(palette["bg"])
@@ -309,7 +442,7 @@ def build(text, title, buttons, icon_symbol, palette):
         button.Click += clicker(value)
         row.Children.Add(button)
 
-    handle = Process.GetCurrentProcess().MainWindowHandle
-    WindowInteropHelper(window).Owner = handle
+    own(window)
+    fit_window(window)
 
     return window, answer

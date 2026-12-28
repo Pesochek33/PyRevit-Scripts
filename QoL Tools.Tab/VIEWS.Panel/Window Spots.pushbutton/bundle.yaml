@@ -1,0 +1,6 @@
+title: Window Spots
+tooltip: Place spot elevations at the head and sill of selected windows.
+context: doc-project
+
+engine:
+  automate: false

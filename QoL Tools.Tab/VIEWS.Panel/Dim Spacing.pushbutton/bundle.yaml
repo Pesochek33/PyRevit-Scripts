@@ -1,5 +1,5 @@
-title: Attached Groups
-tooltip: Allows to manage attached groups in bulk.
+title: DimOffset
+tooltip: Space parallel dimensions evenly from a picked one.
 
 engine:
   automate: false

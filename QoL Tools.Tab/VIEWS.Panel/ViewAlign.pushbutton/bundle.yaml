@@ -1,5 +1,5 @@
 title: Views Align
-tooltip: Aligns selected views and titles vertically or horizontally with set gap.
+tooltip: Align sheet viewports and titles in rows, columns or grid.
 
 engine:
   automate: false

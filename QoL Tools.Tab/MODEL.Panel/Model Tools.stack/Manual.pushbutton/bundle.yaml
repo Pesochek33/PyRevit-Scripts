@@ -1,2 +1,5 @@
-title: By Manual Offset
-tooltip: Create floors from selected Rooms and enter Height Offset From Level manually.
+title: Floor by Room
+tooltip: Create floors from rooms at a manual offset.
+
+engine:
+  automate: false

@@ -14,7 +14,7 @@ from Autodesk.Revit.UI.Selection import ObjectType
 
 import qol_ui
 
-TITLE = "Dim Spacing"
+TITLE = "DimOffset"
 DEFAULT_MM = 8.0        # on paper
 SAME_ROW_MM = 2.0       # closer than this on paper = one row (side by side)
 
@@ -40,6 +40,7 @@ def ask_spacing():
     import importlib
     import qol_wpf
     importlib.reload(qol_wpf)      # CPython may still hold an older copy
+    from System.Windows import Visibility
     from System.Windows.Controls import Button
     from System.Windows.Markup import XamlReader
     from System.Windows.Media import Color, SolidColorBrush
@@ -47,8 +48,8 @@ def ask_spacing():
     window = XamlReader.Parse(u"""
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Dim Spacing" Width="340" SizeToContent="Height" ResizeMode="NoResize"
-        WindowStartupLocation="CenterScreen" Topmost="True"
+        Title="DimOffset" Width="360" SizeToContent="Height" ResizeMode="NoResize"
+        WindowStartupLocation="CenterScreen"
         FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True">
   <Window.Resources>
 """ + qol_wpf.PILL_STYLE + u"""
@@ -56,6 +57,8 @@ def ask_spacing():
   <StackPanel Margin="20">
     <TextBlock Text="Spacing between dimension lines (mm on paper)" TextWrapping="Wrap"/>
     <TextBox x:Name="Value" Margin="0,8,0,0"/>
+    <TextBlock x:Name="Error" TextWrapping="Wrap" Margin="0,6,0,0"
+               Visibility="Collapsed"/>
     <StackPanel x:Name="Buttons" Orientation="Horizontal"
                 HorizontalAlignment="Right" Margin="0,16,0,0"/>
   </StackPanel>
@@ -66,11 +69,21 @@ def ask_spacing():
     def brush(name):
         return SolidColorBrush(Color.FromRgb(*palette[name]))
 
-    qol_wpf.apply_theme(window, palette["accent"])
+    qol_wpf.apply_theme(window, palette["accent"], palette["text"])
+    qol_wpf.own(window)
+    qol_wpf.fit_window(window)
     window.Background, window.Foreground = brush("bg"), brush("text")
     box = window.FindName("Value")
     box.Text = "{:g}".format(DEFAULT_MM)
+    box.Background, box.Foreground = brush("field"), brush("text")
+    error_text = window.FindName("Error")
+    error_text.Foreground = brush("refuse")
     answer = {"value": None}
+
+    def clear_error(sender=None, args=None):
+        if error_text.Visibility != Visibility.Collapsed:
+            error_text.Visibility = Visibility.Collapsed
+            error_text.Text = ""
 
     def accept(sender, args):
         try:
@@ -81,11 +94,15 @@ def ask_spacing():
             answer["value"] = value
             window.Close()
         else:
-            box.SelectAll()
+            error_text.Text = "Enter a spacing above 0 mm."
+            error_text.Visibility = Visibility.Visible
             box.Focus()
+            box.SelectAll()
 
     def cancel(sender, args):
         window.Close()
+
+    box.TextChanged += clear_error
 
     for caption, role, handler in (("Cancel", "refuse", cancel), ("Apply", "approve", accept)):
         button = Button()
@@ -193,4 +210,4 @@ except Exception as error:
     # pressing Esc while picking is not an error
     if "OperationCanceled" not in type(error).__name__ \
             and "aborted the pick" not in str(error):
-        qol_ui.message("Dim Spacing failed:\n{}".format(error), TITLE)
+        qol_ui.message("DimOffset failed:\n{}".format(error), TITLE)

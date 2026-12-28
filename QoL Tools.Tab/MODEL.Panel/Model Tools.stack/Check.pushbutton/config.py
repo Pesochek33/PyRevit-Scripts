@@ -1,6 +1,6 @@
 #! python3
 # -*- coding: utf-8 -*-
-"""Shift-click on Check Dist: remove its highlight from the active view."""
+"""Shift-click on DimCheck: remove its highlight from the active view."""
 
 import os
 import sys
@@ -18,4 +18,4 @@ count = qol_highlight.clear(uidoc.Document, uidoc.ActiveView)
 uidoc.RefreshActiveView()
 qol_ui.message(
     "Highlight removed from {} element(s).".format(count) if count
-    else "There is no Check Dist highlight in this view.", "Check Dist")
+    else "There is no DimCheck highlight in this view.", "DimCheck")

@@ -1,5 +1,5 @@
 title: Attached Groups
-tooltip: Allows to manage attached groups in bulk.
+tooltip: Show or hide attached Detail Groups in bulk.
 
 engine:
   automate: false

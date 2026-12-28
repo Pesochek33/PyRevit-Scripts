@@ -10,7 +10,6 @@ import clr
 clr.AddReference("PresentationFramework")
 clr.AddReference("PresentationCore")
 clr.AddReference("WindowsBase")
-clr.AddReference("PresentationFramework.Fluent")
 
 from System import TimeSpan
 from System.Diagnostics import Process
@@ -42,32 +41,32 @@ XAML = u"""
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Width="1280" Height="840" MinWidth="1100" MinHeight="700"
-        WindowStartupLocation="CenterScreen" Topmost="True"
+        WindowStartupLocation="CenterScreen"
         FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True"
         TextOptions.TextFormattingMode="Display"
         TextOptions.TextRenderingMode="ClearType">
   <Window.Resources>
 @PILL@
     <Style x:Key="Nav" TargetType="RadioButton">
-      <Setter Property="Foreground" Value="#F2F2F2"/>
+      <Setter Property="Foreground" Value="#D3C6AA"/>
       <Setter Property="Height" Value="56"/>
       <Setter Property="Margin" Value="3"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="RadioButton">
             <Border x:Name="Face" CornerRadius="8" BorderThickness="2"
-                    Background="#2A2A2A" BorderBrush="#454545">
+                    Background="#3D484D" BorderBrush="#475258">
               <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="Face" Property="Background" Value="#454545"/>
+                <Setter TargetName="Face" Property="Background" Value="#475258"/>
               </Trigger>
               <Trigger Property="IsChecked" Value="True">
-                <Setter TargetName="Face" Property="BorderBrush" Value="#FFA641"/>
+                <Setter TargetName="Face" Property="BorderBrush" Value="#A7C080"/>
               </Trigger>
               <Trigger Property="IsKeyboardFocused" Value="True">
-                <Setter TargetName="Face" Property="BorderBrush" Value="#F2F2F2"/>
+                <Setter TargetName="Face" Property="BorderBrush" Value="#D3C6AA"/>
               </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -76,7 +75,7 @@ XAML = u"""
     </Style>
     <Style x:Key="Row" TargetType="ListBoxItem">
       <Setter Property="Background" Value="Transparent"/>
-      <Setter Property="Foreground" Value="#F2F2F2"/>
+      <Setter Property="Foreground" Value="#D3C6AA"/>
       <Setter Property="Margin" Value="2,1"/>
       <Setter Property="Template">
         <Setter.Value>
@@ -87,11 +86,11 @@ XAML = u"""
             </Border>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="Face" Property="BorderBrush" Value="#666666"/>
+                <Setter TargetName="Face" Property="BorderBrush" Value="#56656A"/>
               </Trigger>
               <Trigger Property="IsSelected" Value="True">
-                <Setter TargetName="Face" Property="BorderBrush" Value="#FFA641"/>
-                <Setter TargetName="Face" Property="Background" Value="#4A3A28"/>
+                <Setter TargetName="Face" Property="BorderBrush" Value="#A7C080"/>
+                <Setter TargetName="Face" Property="Background" Value="#3B4A40"/>
               </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -100,17 +99,17 @@ XAML = u"""
     </Style>
   </Window.Resources>
   <DockPanel>
-    <Border x:Name="Footer" DockPanel.Dock="Bottom" Padding="16,10" Background="#222523">
+    <Border x:Name="Footer" DockPanel.Dock="Bottom" Padding="16,10" Background="#2F383D">
       <DockPanel>
         <StackPanel x:Name="Buttons" DockPanel.Dock="Right" Orientation="Horizontal"
                     VerticalAlignment="Center"/>
         <StackPanel Margin="0,0,16,0">
-          <TextBlock x:Name="Status" TextWrapping="Wrap" Foreground="#B8B8B8"/>
+          <TextBlock x:Name="Status" TextWrapping="Wrap" Foreground="#9DA9A0"/>
           <TextBlock x:Name="Pending" FontWeight="Bold" Margin="0,4,0,0"/>
         </StackPanel>
       </DockPanel>
     </Border>
-    <Border DockPanel.Dock="Left" Width="128" Background="#202020" Padding="6,12">
+    <Border DockPanel.Dock="Left" Width="128" Background="#333C43" Padding="6,12">
       <StackPanel>
         <RadioButton x:Name="NavVis" GroupName="page" IsChecked="True"
                      Style="{StaticResource Nav}" Content="Visibility"/>
@@ -131,7 +130,7 @@ XAML = u"""
             <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/><RowDefinition Height="Auto"/>
           </Grid.RowDefinitions>
-          <TextBlock TextWrapping="Wrap" Foreground="#B8B8B8"
+          <TextBlock TextWrapping="Wrap" Foreground="#9DA9A0"
                      Text="Select views on the left. Tick a box to make a link visible in them (a square means they differ). Expand a link to set one instance on its own."/>
           <DockPanel Grid.Row="1" Margin="0,8">
             <CheckBox x:Name="ShowHidden" DockPanel.Dock="Left" IsChecked="True"
@@ -206,7 +205,7 @@ PICKER = u"""
       </StackPanel>
       <TextBox x:Name="Search"/>
     </DockPanel>
-    <TextBlock x:Name="Legend" DockPanel.Dock="Bottom" Foreground="#B8B8B8" Margin="0,6,0,0"/>
+    <TextBlock x:Name="Legend" DockPanel.Dock="Bottom" Foreground="#9DA9A0" Margin="0,6,0,0"/>
     <ListBox x:Name="Rows"/>
   </DockPanel>
 </GroupBox>
@@ -623,8 +622,8 @@ def show(g):
 
 def _build(g):
     palette = qol_ui.GRAPHITE
-    window = XamlReader.Parse(XAML)
-    qol_wpf.apply_theme(window, palette["accent"])
+    window = XamlReader.Parse(qol_wpf.themed_xaml(XAML, palette))
+    qol_wpf.apply_theme(window, palette["accent"], palette["text"])
     window.Title = g["APP_TITLE"]
     window.Background = _brush(palette["bg"])
     window.Foreground = _brush(palette["text"])

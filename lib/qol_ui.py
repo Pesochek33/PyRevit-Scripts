@@ -24,52 +24,53 @@ except Exception:
 FONT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                          "fonts", "Huninn-Regular.ttf")
 
-APPROVE_TEXTS = ("run", "apply", "apply changes", "create floors", "create floor", "confirm", "save", "update", "continue", "ok", "yes", "set for target views", "queue transfer")
+APPROVE_TEXTS = ("run", "apply", "apply changes", "create", "create floors", "create floor", "confirm", "save", "update", "continue", "ok", "yes", "set for target views", "queue transfer")
 REFUSE_TEXTS = ("cancel", "deny", "no", "close", "back", "not now")
 
 # ---------------------------------------------------------------------
-# Fixed global Graphite palette
+# Fixed global palette (Everforest, from OpenCode's built-in dark theme)
 # ---------------------------------------------------------------------
 GRAPHITE = {
     # Surfaces
-    "bg": (22, 22, 22),
-    "footer": (34, 37, 35),  # approved subtle green-charcoal footer
-    "panel": (32, 32, 32),
-    "panel_alt": (37, 37, 37),
-    "field": (42, 42, 42),
+    "bg": (45, 53, 59),
+    "footer": (47, 56, 61),  # subtle green-charcoal footer
+    "panel": (51, 60, 67),
+    "panel_alt": (52, 63, 68),
+    "field": (61, 72, 77),
+    "selection": (66, 80, 71),  # selected list row (Everforest bg_green)
 
     # Text and outlines
-    "text": (242, 242, 242),
-    "muted": (184, 184, 184),
-    "border": (69, 69, 69),
-    "border_deep": (42, 46, 54),  # darker divider
-    "tab_active_border": (255, 166, 65),  # approved orange outline
+    "text": (211, 198, 170),
+    "muted": (157, 169, 160),
+    "border": (71, 82, 88),
+    "border_deep": (61, 72, 77),  # darker divider
+    "tab_active_border": (167, 192, 128),  # Everforest green outline
 
     # Neutral controls
-    "button": (51, 51, 51),
-    "button_hover": (69, 69, 69),
-    "button_pressed": (38, 38, 38),
-    "accent": (255, 166, 65),  # orange selection and information accent
+    "button": (61, 72, 77),
+    "button_hover": (79, 88, 94),
+    "button_pressed": (43, 52, 57),
+    "accent": (167, 192, 128),  # green selection and information accent
 
     # Positive / affirmative controls
-    "approve": (44, 137, 83),
-    "approve_text": (255, 255, 255),
-    "approve_border": (100, 214, 148),
-    "approve_hover": (54, 165, 101),
-    "approve_pressed": (33, 113, 68),
+    "approve": (167, 192, 128),
+    "approve_text": (31, 38, 40),
+    "approve_border": (207, 224, 173),
+    "approve_hover": (183, 206, 146),
+    "approve_pressed": (142, 170, 104),
 
     # Negative / dismissive controls
-    "refuse": (191, 55, 64),
-    "refuse_text": (255, 255, 255),
-    "refuse_border": (245, 123, 128),
-    "refuse_hover": (214, 68, 77),
-    "refuse_pressed": (150, 42, 49),
+    "refuse": (230, 126, 128),
+    "refuse_text": (31, 38, 40),
+    "refuse_border": (244, 166, 167),
+    "refuse_hover": (236, 149, 151),
+    "refuse_pressed": (201, 106, 108),
 
     # Status accents
-    "good": (119, 201, 154),
-    "bad": (229, 139, 145),
-    "warning": (224, 185, 112),
-    "info": (255, 166, 65),
+    "good": (167, 192, 128),
+    "bad": (230, 126, 128),
+    "warning": (219, 188, 127),
+    "info": (131, 192, 146),
 }
 
 
@@ -83,6 +84,16 @@ def save_theme(name="graphite"):
     if str(name).strip().lower() != "graphite":
         raise ValueError("Graphite is the only supported QoL Tools appearance.")
     return "graphite"
+
+
+def _key(control):
+    """Stable registry key for a .NET control.
+
+    pythonnet can hand out different Python wrapper objects for the same .NET
+    control, so id() is not stable between event handlers. hash() follows the
+    object's GetHashCode() and agrees for all wrappers of one control.
+    """
+    return hash(control)
 
 
 def _active_palette():
@@ -222,6 +233,39 @@ def dpi_description(control=None):
 _DPI_FORM_HOOKS = {}
 
 
+def _forget_form(form):
+    """Drop every id-keyed registry entry that would keep a closed form alive.
+
+    Module-level dicts hold Python handlers and child controls; without this
+    cleanup each dialog opened in a Revit session stays in memory forever.
+    """
+    try:
+        stack = [form]
+        while stack:
+            control = stack.pop()
+            key = _key(control)
+            for registry in (_BUTTON_RADIUS, _BUTTON_STATE, _BUTTON_ROLE,
+                             _LIST_CHILDREN):
+                try:
+                    registry.pop(key, None)
+                except Exception:
+                    pass
+            for registry in (_SMOOTH_BUTTONS, _LIST_HOOKED, _CONTROL_DRAW_HOOKS,
+                             _PANEL_BORDER_HOOKS, _GROUPBOX_BORDER_HOOKS):
+                try:
+                    registry.discard(key)
+                except Exception:
+                    pass
+            try:
+                stack.extend(list(control.Controls))
+            except Exception:
+                pass
+        _FORM_KEY_HANDLERS.pop(_key(form), None)
+        _DPI_FORM_HOOKS.pop(_key(form), None)
+    except Exception:
+        pass
+
+
 def _refresh_dpi_styles(form):
     """Refresh pixel-based styling after WinForms scales the form."""
     def refresh_control(control):
@@ -247,7 +291,7 @@ def _refresh_dpi_styles(form):
 
 
 def _attach_dpi_form_hooks(form):
-    key = id(form)
+    key = _key(form)
     if key in _DPI_FORM_HOOKS:
         return
 
@@ -260,9 +304,17 @@ def _attach_dpi_form_hooks(form):
         _refresh_dpi_styles(sender)
         fit_to_screen(sender)
 
+    def on_closed(sender, args):
+        _forget_form(sender)
+
     form.Shown += on_shown
+    form.FormClosed += on_closed
     try:
         form.DpiChanged += on_dpi_changed
+    except Exception:
+        pass
+    try:
+        form.Disposed += on_closed
     except Exception:
         pass
 
@@ -427,7 +479,7 @@ def _paint_smooth_button(sender, event):
     set_graphics_quality(graphics, False)
 
     flat = sender.FlatAppearance
-    state = _BUTTON_STATE.get(id(sender), {})
+    state = _BUTTON_STATE.get(_key(sender), {})
     if not sender.Enabled:
         fill, edge, text_color = color("panel_alt"), color("border_deep"), color("muted")
     else:
@@ -441,14 +493,14 @@ def _paint_smooth_button(sender, event):
             fill = sender.BackColor
         # Apply / Cancel style buttons: the edge follows the button colour
         # instead of a contrasting outline.
-        if _BUTTON_ROLE.get(id(sender)) in ("approve", "refuse"):
+        if _BUTTON_ROLE.get(_key(sender)) in ("approve", "refuse"):
             edge = fill
 
     border = int(flat.BorderSize)
     half = border / 2.0
     shape_w = width - border - 1
     shape_h = height - border - 1
-    radius = min(float(dpi_value(sender, _BUTTON_RADIUS.get(id(sender), 12))),
+    radius = min(float(dpi_value(sender, _BUTTON_RADIUS.get(_key(sender), 12))),
                  shape_w / 2.0, shape_h / 2.0)
     path = _rounded_path(half, half, shape_w, shape_h, max(1.0, radius))
     brush = SD.SolidBrush(fill)
@@ -493,7 +545,7 @@ def _paint_smooth_button(sender, event):
 
 def _install_smooth_button(button, radius):
     """Replace region clipping with anti-aliased painting (idempotent)."""
-    _BUTTON_RADIUS[id(button)] = radius
+    _BUTTON_RADIUS[_key(button)] = radius
     try:
         if button.Region is not None:         # left over from an older style
             old_region = button.Region
@@ -502,13 +554,13 @@ def _install_smooth_button(button, radius):
     except Exception:
         pass
 
-    key = id(button)
+    key = _key(button)
     if key not in _SMOOTH_BUTTONS:
         _SMOOTH_BUTTONS.add(key)
 
         def set_state(**flags):
             def handler(sender, args):
-                _BUTTON_STATE.setdefault(id(sender), {}).update(flags)
+                _BUTTON_STATE.setdefault(_key(sender), {}).update(flags)
                 sender.Invalidate()
             return handler
 
@@ -547,9 +599,10 @@ def style_button(button, role=None):
     except Exception:
         pass
 
-    # Primary actions and navigation tabs do not show the native dotted focus cue.
+    # Keep every button in the Tab order so keyboard users can reach primary
+    # actions. The native flat-button focus cue is the visible focus indicator.
     try:
-        button.TabStop = role not in ("approve", "refuse", "tab", "tab-active")
+        button.TabStop = True
     except Exception:
         pass
 
@@ -595,7 +648,7 @@ def style_button(button, role=None):
         button.FlatAppearance.MouseDownBackColor = color("button_pressed")
         radius = 12
 
-    _BUTTON_ROLE[id(button)] = role
+    _BUTTON_ROLE[_key(button)] = role
     _install_smooth_button(button, radius)
 
 
@@ -604,7 +657,7 @@ def style_button(button, role=None):
 # Softly rounded lists
 # ---------------------------------------------------------------------
 LIST_RADIUS = 6                 # design pixels: "a little"
-_LIST_CHILDREN = {}             # id(parent) -> lists drawn with a rounded frame
+_LIST_CHILDREN = {}             # _key(parent) -> lists drawn with a rounded frame
 _LIST_HOOKED = set()
 
 
@@ -636,7 +689,7 @@ def _paint_list_rings(parent, event):
     set_graphics_quality(graphics, False)
     pen = SD.Pen(color("border"), float(max(2, dpi_value(parent, 2))))
     try:
-        for control in list(_LIST_CHILDREN.get(id(parent), [])):
+        for control in list(_LIST_CHILDREN.get(_key(parent), [])):
             try:
                 if control.Parent is not parent or not control.Visible:
                     continue
@@ -656,7 +709,7 @@ def _paint_list_rings(parent, event):
 
 def _register_list(control):
     """Give a list rounded corners and a smooth frame (idempotent)."""
-    key = id(control)
+    key = _key(control)
     try:
         control.BorderStyle = getattr(WF.BorderStyle, "None")   # the ring is the border
     except Exception:
@@ -667,11 +720,11 @@ def _register_list(control):
         parent = control.Parent
         if parent is None:
             return
-        members = _LIST_CHILDREN.setdefault(id(parent), [])
+        members = _LIST_CHILDREN.setdefault(_key(parent), [])
         if control not in members:
             members.append(control)
-        if id(parent) not in _LIST_HOOKED:
-            _LIST_HOOKED.add(id(parent))
+        if _key(parent) not in _LIST_HOOKED:
+            _LIST_HOOKED.add(_key(parent))
             parent.Paint += _paint_list_rings
         parent.Invalidate()
 
@@ -700,13 +753,22 @@ def _register_list(control):
 _CONTROL_DRAW_HOOKS = set()
 
 
+def _fill_rect(graphics, rgb, rect):
+    """Fill a rectangle with a disposable brush (no GDI handle churn)."""
+    brush = SD.SolidBrush(rgb)
+    try:
+        graphics.FillRectangle(brush, rect)
+    finally:
+        brush.Dispose()
+
+
 def _draw_combo_item(sender, event):
     if event.Index < 0:
         return
     selected = (int(event.State) & int(WF.DrawItemState.Selected)) != 0
     background = color("accent") if selected else color("field")
     foreground = color("bg") if selected else color("text")
-    event.Graphics.FillRectangle(SD.SolidBrush(background), event.Bounds)
+    _fill_rect(event.Graphics, background, event.Bounds)
     flags = (WF.TextFormatFlags.Left | WF.TextFormatFlags.VerticalCenter
              | WF.TextFormatFlags.EndEllipsis)
     WF.TextRenderer.DrawText(event.Graphics, str(sender.Items[event.Index]),
@@ -717,13 +779,13 @@ def _draw_listbox_item(sender, event):
     if event.Index < 0:
         return
     selected = (int(event.State) & int(WF.DrawItemState.Selected)) != 0
-    event.Graphics.FillRectangle(
-        SD.SolidBrush(color("selection") if selected else color("field")),
-        event.Bounds)
+    _fill_rect(event.Graphics,
+               color("selection") if selected else color("field"),
+               event.Bounds)
     if selected:
-        event.Graphics.FillRectangle(
-            SD.SolidBrush(color("accent")),
-            SD.Rectangle(event.Bounds.X, event.Bounds.Y, dpi_value(sender, 3), event.Bounds.Height))
+        _fill_rect(event.Graphics, color("accent"),
+                   SD.Rectangle(event.Bounds.X, event.Bounds.Y,
+                                dpi_value(sender, 3), event.Bounds.Height))
     flags = (WF.TextFormatFlags.Left | WF.TextFormatFlags.VerticalCenter
              | WF.TextFormatFlags.EndEllipsis)
     WF.TextRenderer.DrawText(
@@ -738,9 +800,9 @@ def _draw_checked_listbox_item(sender, event):
     if event.Index < 0:
         return
     selected = (int(event.State) & int(WF.DrawItemState.Selected)) != 0
-    event.Graphics.FillRectangle(
-        SD.SolidBrush(color("selection") if selected else color("field")),
-        event.Bounds)
+    _fill_rect(event.Graphics,
+               color("selection") if selected else color("field"),
+               event.Bounds)
 
     box_size = dpi_value(sender, 16)
     box_rect = SD.Rectangle(
@@ -748,22 +810,26 @@ def _draw_checked_listbox_item(sender, event):
         event.Bounds.Y + max(dpi_value(sender, 2), (event.Bounds.Height - box_size) // 2),
         box_size, box_size)
     checked = sender.GetItemChecked(event.Index)
-    box_fill = color("accent") if checked else color("field")
-    event.Graphics.FillRectangle(SD.SolidBrush(box_fill), box_rect)
-    event.Graphics.DrawRectangle(SD.Pen(color("accent") if checked else color("muted"),
-                                         float(dpi_value(sender, 1.75))),
-                                 box_rect)
+    _fill_rect(event.Graphics, color("accent") if checked else color("field"), box_rect)
+    box_pen = SD.Pen(color("accent") if checked else color("muted"),
+                     float(dpi_value(sender, 1.75)))
+    try:
+        event.Graphics.DrawRectangle(box_pen, box_rect)
+    finally:
+        box_pen.Dispose()
     if checked:
         check_pen = SD.Pen(color("bg"), float(dpi_value(sender, 2.5)))
-        event.Graphics.DrawLine(check_pen, box_rect.X + dpi_value(sender, 3),
-                                box_rect.Y + dpi_value(sender, 7),
-                                box_rect.X + dpi_value(sender, 6),
-                                box_rect.Y + dpi_value(sender, 10))
-        event.Graphics.DrawLine(check_pen, box_rect.X + dpi_value(sender, 6),
-                                box_rect.Y + dpi_value(sender, 10),
-                                box_rect.X + dpi_value(sender, 12),
-                                box_rect.Y + dpi_value(sender, 3))
-        check_pen.Dispose()
+        try:
+            event.Graphics.DrawLine(check_pen, box_rect.X + dpi_value(sender, 3),
+                                    box_rect.Y + dpi_value(sender, 7),
+                                    box_rect.X + dpi_value(sender, 6),
+                                    box_rect.Y + dpi_value(sender, 10))
+            event.Graphics.DrawLine(check_pen, box_rect.X + dpi_value(sender, 6),
+                                    box_rect.Y + dpi_value(sender, 10),
+                                    box_rect.X + dpi_value(sender, 12),
+                                    box_rect.Y + dpi_value(sender, 3))
+        finally:
+            check_pen.Dispose()
 
     flags = (WF.TextFormatFlags.Left | WF.TextFormatFlags.VerticalCenter
              | WF.TextFormatFlags.EndEllipsis)
@@ -781,11 +847,9 @@ def _draw_tree_node(sender, event):
     selected = bool(node.IsSelected)
     bounds = event.Bounds
     if selected:
-        event.Graphics.FillRectangle(
-            SD.SolidBrush(color("selection")), bounds)
-        event.Graphics.FillRectangle(
-            SD.SolidBrush(color("accent")),
-            SD.Rectangle(bounds.X, bounds.Y, dpi_value(sender, 3), bounds.Height))
+        _fill_rect(event.Graphics, color("selection"), bounds)
+        _fill_rect(event.Graphics, color("accent"),
+                   SD.Rectangle(bounds.X, bounds.Y, dpi_value(sender, 3), bounds.Height))
     WF.TextRenderer.DrawText(
         event.Graphics, str(node.Text), sender.Font, bounds,
         color("text"),
@@ -933,7 +997,7 @@ def _style_one(control):
         control.ForeColor = color("text")
         try:
             control.DrawMode = WF.DrawMode.OwnerDrawFixed
-            key = id(control)
+            key = _key(control)
             if key not in _CONTROL_DRAW_HOOKS:
                 control.DrawItem += _draw_checked_listbox_item
                 _CONTROL_DRAW_HOOKS.add(key)
@@ -948,7 +1012,7 @@ def _style_one(control):
         control.ForeColor = color("text")
         try:
             control.DrawMode = WF.DrawMode.OwnerDrawFixed
-            key = id(control)
+            key = _key(control)
             if key not in _CONTROL_DRAW_HOOKS:
                 control.DrawItem += _draw_listbox_item
                 _CONTROL_DRAW_HOOKS.add(key)
@@ -963,7 +1027,7 @@ def _style_one(control):
         control.ForeColor = color("text")
         try:
             control.DrawMode = WF.TreeViewDrawMode.OwnerDrawText
-            key = id(control)
+            key = _key(control)
             if key not in _CONTROL_DRAW_HOOKS:
                 control.DrawNode += _draw_tree_node
                 _CONTROL_DRAW_HOOKS.add(key)
@@ -979,7 +1043,7 @@ def _style_one(control):
         control.ForeColor = color("text")
         try:
             control.DrawMode = WF.DrawMode.OwnerDrawFixed
-            key = id(control)
+            key = _key(control)
             if key not in _CONTROL_DRAW_HOOKS:
                 control.DrawItem += _draw_combo_item
                 _CONTROL_DRAW_HOOKS.add(key)
@@ -1002,7 +1066,7 @@ def _style_one(control):
         except Exception:
             pass
         control.FlatStyle = WF.FlatStyle.Flat
-        key = id(control)
+        key = _key(control)
         if key not in _GROUPBOX_BORDER_HOOKS:
             control.Paint += _draw_groupbox_border
             _GROUPBOX_BORDER_HOOKS.add(key)
@@ -1043,8 +1107,8 @@ def _style_one(control):
             control.FlatAppearance.BorderSize = dpi_value(control, 2)
             control.FlatAppearance.BorderColor = color("muted")
             control.FlatAppearance.CheckedBackColor = color("accent")
-            control.FlatAppearance.MouseOverBackColor = blend((255, 166, 65), 0.18, "panel")
-            control.FlatAppearance.MouseDownBackColor = blend((255, 166, 65), 0.30, "panel")
+            control.FlatAppearance.MouseOverBackColor = blend((167, 192, 128), 0.18, "panel")
+            control.FlatAppearance.MouseDownBackColor = blend((167, 192, 128), 0.30, "panel")
         except Exception:
             pass
         return
@@ -1116,7 +1180,7 @@ def _remove_default_button_outline(form):
                 pass
 
         form.KeyDown += handle_enter
-        _FORM_KEY_HANDLERS[id(form)] = handle_enter
+        _FORM_KEY_HANDLERS[_key(form)] = handle_enter
     except Exception:
         # Never prevent the form from opening if this optional polish fails.
         try:
@@ -1245,7 +1309,11 @@ def _dialog(text, title, buttons, icon_symbol=None):
             event.Graphics.SmoothingMode = SDD2.SmoothingMode.AntiAlias
             badge_rect = SD.Rectangle(dpi_value(sender, 1), dpi_value(sender, 1),
                                       dpi_value(sender, 32), dpi_value(sender, 32))
-            event.Graphics.FillEllipse(SD.SolidBrush(color("accent")), badge_rect)
+            fill = SD.SolidBrush(color("accent"))
+            try:
+                event.Graphics.FillEllipse(fill, badge_rect)
+            finally:
+                fill.Dispose()
             WF.TextRenderer.DrawText(
                 event.Graphics, icon_symbol, font(17.0, SD.FontStyle.Bold),
                 badge_rect, SD.Color.White,
@@ -1284,10 +1352,9 @@ def _dialog(text, title, buttons, icon_symbol=None):
 def _wpf_dialog(text, title, buttons, icon_symbol):
     """Build the WPF Fluent dialog, or return None to use WinForms instead."""
     try:
-        from System import Environment
-        if Environment.Version.Major < 9:
-            return None
         import qol_wpf
+        if not qol_wpf.available():
+            return None
         return qol_wpf.build(text, title, buttons, icon_symbol, GRAPHITE)
     except Exception as error:
         print("QoL Tools: WPF dialog unavailable ({})".format(error))
@@ -1388,69 +1455,73 @@ def style_output(output):
     if isinstance(output, _LazyStyledOutput):
         return output
 
-    css = """
+    # Colours come from GRAPHITE (@name@ placeholders) so the palette has one home.
+    template = """
     :root {
         color-scheme: dark !important;
-        background: #161616 !important;
+        background: @bg@ !important;
     }
     html, body {
-        background: #161616 !important;
-        color: #F2F2F2 !important;
+        background: @bg@ !important;
+        color: @text@ !important;
     }
     body, main, #main, #output, .output, .markdown-body,
     .content, .container {
-        background-color: #161616 !important;
-        color: #F2F2F2 !important;
+        background-color: @bg@ !important;
+        color: @text@ !important;
     }
     h1, h2, h3, h4, h5, h6, p, li, dt, dd, label,
     .markdown-body, .markdown-body p, .markdown-body li {
-        color: #F2F2F2 !important;
+        color: @text@ !important;
     }
     a, a:visited {
-        color: #FFA641 !important;
+        color: @accent@ !important;
     }
     table {
-        background: #202020 !important;
-        color: #F2F2F2 !important;
+        background: @panel@ !important;
+        color: @text@ !important;
         border-collapse: collapse !important;
-        border: 1px solid #454545 !important;
+        border: 1px solid @border@ !important;
     }
     thead, th {
-        background: #252525 !important;
-        color: #F2F2F2 !important;
-        border: 1px solid #454545 !important;
+        background: @panel_alt@ !important;
+        color: @text@ !important;
+        border: 1px solid @border@ !important;
     }
     tr, td {
-        background: #202020 !important;
-        color: #F2F2F2 !important;
-        border: 1px solid #454545 !important;
+        background: @panel@ !important;
+        color: @text@ !important;
+        border: 1px solid @border@ !important;
     }
     pre, code, blockquote {
-        background: #2A2A2A !important;
-        color: #F2F2F2 !important;
-        border-color: #454545 !important;
+        background: @field@ !important;
+        color: @text@ !important;
+        border-color: @border@ !important;
     }
     hr {
         border: 0 !important;
-        border-top: 1px solid #454545 !important;
+        border-top: 1px solid @border@ !important;
     }
     input, select, textarea {
-        color: #F2F2F2 !important;
-        background: #2A2A2A !important;
-        border: 1px solid #454545 !important;
+        color: @text@ !important;
+        background: @field@ !important;
+        border: 1px solid @border@ !important;
     }
     button, button:focus, button:active {
-        color: #F2F2F2 !important;
-        background: #2A2A2A !important;
+        color: @text@ !important;
+        background: @field@ !important;
         border: 0 !important;
         border-radius: 18px !important;
         outline: none !important;
     }
     ::selection {
-        color: #161616 !important;
-        background: #FFA641 !important;
+        color: @approve_text@ !important;
+        background: @accent@ !important;
     }
     """
+    for name, rgb in GRAPHITE.items():
+        template = template.replace("@" + name + "@", "#%02X%02X%02X" % rgb)
+    css = template
 
     return _LazyStyledOutput(output, css)
 
@@ -1487,8 +1558,8 @@ def show_settings():
 
     palette = WF.Label()
     palette.Text = (
-        "Near-black backgrounds  |  orange selection / info  |  "
-        "bright green Apply  |  bright red Deny"
+        "Everforest surfaces  |  green selection / info  |  "
+        "soft green Apply  |  soft red Deny"
     )
     palette.Location = SD.Point(20, 122)
     palette.Size = SD.Size(450, 28)
@@ -1589,12 +1660,18 @@ class Slider(object):
         knob = inset + int(usable * self._fraction())
         track_y = dpi_value(sender, 10)
         track_h = dpi_value(sender, 4)
-        fill = color("accent" if self.enabled else "border")
-        g.FillRectangle(SD.SolidBrush(color("border")), inset, track_y, usable, track_h)
-        g.FillRectangle(SD.SolidBrush(fill), inset, track_y, max(0, knob - inset), track_h)
-        knob_size = dpi_value(sender, 14)
-        g.FillEllipse(SD.SolidBrush(fill), knob - knob_size // 2,
-                      dpi_value(sender, 5), knob_size, knob_size)
+        fill_rgb = color("accent" if self.enabled else "border")
+        track = SD.SolidBrush(color("border"))
+        fill = SD.SolidBrush(fill_rgb)
+        try:
+            g.FillRectangle(track, inset, track_y, usable, track_h)
+            g.FillRectangle(fill, inset, track_y, max(0, knob - inset), track_h)
+            knob_size = dpi_value(sender, 14)
+            g.FillEllipse(fill, knob - knob_size // 2,
+                          dpi_value(sender, 5), knob_size, knob_size)
+        finally:
+            track.Dispose()
+            fill.Dispose()
 
     def _mouse(self, sender, e):
         if e.Button != WF.MouseButtons.Left or not self.enabled:

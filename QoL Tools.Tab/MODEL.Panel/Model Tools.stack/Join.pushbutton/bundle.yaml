@@ -1,2 +1,5 @@
 title: AutoJoin
-tooltip: Join.
+tooltip: Join touching walls and floors with matching materials.
+
+engine:
+  automate: false

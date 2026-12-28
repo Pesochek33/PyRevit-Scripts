@@ -1,3 +1,6 @@
 title: "Update & Reload"
-tooltip: "Download the latest public QoL Tools from GitHub, then reload pyRevit automatically after a successful update. No token or Git installation required."
+tooltip: Download latest QoL Tools from GitHub and reload.
 author: QoL Tools
+
+engine:
+  automate: false

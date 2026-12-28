@@ -1,0 +1,5 @@
+title: Copy Views and Sheets
+tooltip: Copy views and sheets from loaded Revit links into this model.
+
+engine:
+  automate: false

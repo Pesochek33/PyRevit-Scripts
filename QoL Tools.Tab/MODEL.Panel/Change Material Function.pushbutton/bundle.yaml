@@ -1,2 +1,5 @@
-title: Change Mat
-tooltip: Join.
+title: Manage Material
+tooltip: Change layer function of a material in walls and floors.
+
+engine:
+  automate: false

@@ -13,7 +13,7 @@ import clr
 clr.AddReference("RevitAPI")
 from Autodesk.Revit import DB
 
-COLOR = (255, 128, 0)      # orange, distinct from Check Stairs' red
+COLOR = (255, 128, 0)      # orange, distinct from Stair Check's red
 
 # property name, setter name, kind
 FIELDS = (
@@ -183,7 +183,7 @@ def clear(doc, view):
     saved = data.get(_key(doc, view))
     if not saved:
         return 0
-    transaction = DB.Transaction(doc, "Clear Check Dist highlight")
+    transaction = DB.Transaction(doc, "Clear DimCheck highlight")
     transaction.Start()
     try:
         count = _restore_view(doc, view, saved)
@@ -206,7 +206,7 @@ def apply(doc, view, element_ids):
     fill = _solid_fill_id(doc)
 
     saved, count = {}, 0
-    transaction = DB.Transaction(doc, "Check Dist highlight")
+    transaction = DB.Transaction(doc, "DimCheck highlight")
     transaction.Start()
     try:
         for element_id in _with_children(doc, element_ids):

@@ -117,7 +117,7 @@ XAML = u"""
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Type Marks" Width="1040" Height="720" MinWidth="900" MinHeight="520"
-        WindowStartupLocation="CenterScreen" Topmost="True"
+        WindowStartupLocation="CenterScreen"
         FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True"
         TextOptions.TextFormattingMode="Display"
         TextOptions.TextRenderingMode="ClearType">
@@ -187,14 +187,17 @@ def show_window(rows):
     from System.Windows.Markup import XamlReader
     from System.Windows.Media import Color, SolidColorBrush
 
-    window = XamlReader.Parse(XAML.replace("@PILL@", qol_wpf.PILL_STYLE))
     palette = qol_ui.GRAPHITE
+    window = XamlReader.Parse(qol_wpf.themed_xaml(
+        XAML.replace("@PILL@", qol_wpf.PILL_STYLE), palette))
 
     def brush(name):
         return SolidColorBrush(Color.FromRgb(*palette[name]))
 
-    qol_wpf.apply_theme(window, palette["accent"])
+    qol_wpf.apply_theme(window, palette["accent"], palette["text"])
     window.Background, window.Foreground = brush("bg"), brush("text")
+    qol_wpf.own(window)
+    qol_wpf.fit_window(window)
     find = window.FindName
     find("Footer").Background = brush("footer")
     answer = {"rows": None}

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Pure maths for Check Dist (no Revit imports)."""
+"""Pure maths for DimCheck (no Revit imports)."""
 
 
 def merge_runs(segments, angle_tol=1e-5):

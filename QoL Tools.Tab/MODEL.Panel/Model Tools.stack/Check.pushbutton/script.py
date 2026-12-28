@@ -136,7 +136,7 @@ def unique_rooms(element_ids):
 
 
 def pick_rooms(previous_rooms):
-    """Pick Rooms the same way By Manual Offset does."""
+    """Pick Rooms the same way Floor by Room does."""
     try:
         references = uidoc.Selection.PickObjects(
             ObjectType.Element, RoomSelectionFilter(),
@@ -1381,7 +1381,7 @@ def main():
                 lines.append("---")
                 lines.append("**Highlighted {} failing element(s)** in active view '{}'.".format(
                     count, doc.ActiveView.Name))
-                lines.append("Use the existing Check Dist clear-highlight action to remove the override.")
+                lines.append("Use the existing DimCheck clear-highlight action to remove the override.")
             else:
                 qol_highlight.clear(doc, doc.ActiveView)
         except Exception as ex:

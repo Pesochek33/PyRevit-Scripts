@@ -1,5 +1,5 @@
 title: Links Manager
-tooltip: Lets you setup links on selected sheet.
+tooltip: Show, hide and transfer Revit link settings across views.
 
 engine:
   automate: false

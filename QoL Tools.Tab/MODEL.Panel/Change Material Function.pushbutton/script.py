@@ -14,7 +14,11 @@ Workflow:
 Only the active document is modified. Linked models and unused types are not.
 """
 
-from pyrevit import revit, forms
+import importlib
+import os
+import sys
+
+from pyrevit import revit
 
 from Autodesk.Revit.DB import (
     FilteredElementCollector,
@@ -29,12 +33,32 @@ from Autodesk.Revit.DB import (
     MaterialFunctionAssignment,
 )
 
+_qol_root = os.path.dirname(os.path.abspath(__file__))
+while (not os.path.isdir(os.path.join(_qol_root, "lib"))
+       and os.path.dirname(_qol_root) != _qol_root):
+    _qol_root = os.path.dirname(_qol_root)
+_qol_lib = os.path.join(_qol_root, "lib")
+if _qol_lib not in sys.path:
+    sys.path.insert(0, _qol_lib)
+
+import clr
+clr.AddReference("PresentationFramework")
+clr.AddReference("PresentationCore")
+clr.AddReference("WindowsBase")
+
+import qol_ui
+import qol_wpf
+
+from System.Windows.Controls import Button
+from System.Windows.Markup import XamlReader
+from System.Windows.Media import Color, SolidColorBrush
+
 
 # -----------------------------------------------------------------------------
 # Configuration
 # -----------------------------------------------------------------------------
 
-WINDOW_TITLE = "Change Wall / Floor Layer Function"
+WINDOW_TITLE = "Manage Material"
 MEMBRANE_WIDTH_TOLERANCE = 1.0e-9  # internal feet; effectively zero thickness
 
 FUNCTION_OPTIONS = [
@@ -45,6 +69,117 @@ FUNCTION_OPTIONS = [
     ("Finish 2", MaterialFunctionAssignment.Finish2),
     ("Membrane (zero thickness only)", MaterialFunctionAssignment.Membrane),
 ]
+
+
+PICK_XAML = u"""
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Manage Material" Width="700" SizeToContent="Height" ResizeMode="NoResize"
+        WindowStartupLocation="CenterScreen"
+        FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True">
+  <Window.Resources>
+@PILL@
+  </Window.Resources>
+  <DockPanel>
+    <Border x:Name="Footer" DockPanel.Dock="Bottom" Padding="16,10">
+      <DockPanel>
+        <StackPanel x:Name="Buttons" DockPanel.Dock="Right" Orientation="Horizontal"/>
+        <TextBlock x:Name="Status" VerticalAlignment="Center"
+                   TextWrapping="Wrap" Margin="0,0,12,0"/>
+      </DockPanel>
+    </Border>
+    <StackPanel Margin="20,16,20,8">
+      <TextBlock Text="Choose the material whose layers should change."
+                 FontWeight="SemiBold" TextWrapping="Wrap"/>
+      <TextBox x:Name="Search" Margin="0,10,0,6"/>
+      <ListBox x:Name="Materials" Height="240"/>
+      <TextBlock Text="New layer function" Margin="0,12,0,4"/>
+      <ComboBox x:Name="Function" Width="320" HorizontalAlignment="Left"/>
+      <TextBlock Text="Only layers that use the chosen material are changed."
+                 Opacity="0.8" Margin="0,8,0,0" TextWrapping="Wrap"/>
+    </StackPanel>
+  </DockPanel>
+</Window>
+"""
+
+
+def ask_material_and_function(material_labels, function_labels):
+    """Pick a material and the new layer function in one Graphite window.
+
+    Returns {"material": label, "function": label} or None when cancelled.
+    """
+    importlib.reload(qol_wpf)
+    palette = qol_ui.GRAPHITE
+
+    def brush(name):
+        return SolidColorBrush(Color.FromRgb(*palette[name]))
+
+    window = XamlReader.Parse(PICK_XAML.replace("@PILL@", qol_wpf.PILL_STYLE))
+    qol_wpf.apply_theme(window, palette["accent"], palette["text"])
+    qol_wpf.own(window)
+    qol_wpf.fit_window(window)
+    window.Background, window.Foreground = brush("bg"), brush("text")
+
+    find = window.FindName
+    find("Footer").Background = brush("footer")
+    status = find("Status")
+    status.Foreground = brush("muted")
+    search = find("Search")
+    search.Background, search.Foreground = brush("field"), brush("text")
+    materials = find("Materials")
+    materials.Background, materials.Foreground = brush("field"), brush("text")
+    combo = find("Function")
+    combo.Foreground = brush("text")
+    for label in function_labels:
+        combo.Items.Add(label)
+    combo.SelectedIndex = 0
+    answer = {"material": None, "function": None}
+
+    def refresh(sender=None, args=None):
+        words = search.Text.lower().split()
+        items = [label for label in material_labels
+                 if all(word in label.lower() for word in words)]
+        materials.Items.Clear()
+        for label in items:
+            materials.Items.Add(label)
+        materials.SelectedIndex = 0 if items else -1
+        status.Text = "{} material(s)".format(len(items))
+
+    def accept(sender, args):
+        if materials.SelectedIndex < 0:
+            status.Text = "Select a material first."
+            materials.Focus()
+            return
+        if combo.SelectedIndex < 0:
+            status.Text = "Choose the new layer function."
+            combo.Focus()
+            return
+        answer["material"] = str(materials.SelectedItem)
+        answer["function"] = str(combo.SelectedItem)
+        window.Close()
+
+    def cancel(sender, args):
+        window.Close()
+
+    for caption, role, handler in (("Cancel", "refuse", cancel),
+                                   ("Continue", "approve", accept)):
+        button = Button()
+        button.Content = caption
+        button.Style = window.FindResource("Pill")
+        button.Background = brush(role)
+        button.BorderBrush = brush(role + "_border")
+        button.IsDefault = role == "approve"
+        button.IsCancel = role == "refuse"
+        button.Click += handler
+        find("Buttons").Children.Add(button)
+
+    search.TextChanged += refresh
+    materials.MouseDoubleClick += accept
+    refresh()
+    window.ShowDialog()
+    if answer["material"] is None:
+        return None
+    return answer
 
 
 doc = revit.doc
@@ -202,29 +337,29 @@ def format_type_preview(type_rows, limit=15):
 
 def main():
     if doc is None:
-        forms.alert("No active Revit document was found.", title=WINDOW_TITLE)
+        qol_ui.message("No active Revit document was found.", WINDOW_TITLE)
         return
 
     if doc.IsReadOnly:
-        forms.alert("The active document is read-only. No changes can be made.",
-                    title=WINDOW_TITLE, warn_icon=True)
+        qol_ui.message("The active document is read-only. No changes can be made.",
+                       WINDOW_TITLE)
         return
 
     # 1. Collect used Basic Wall and Floor types.
     type_data = collect_used_host_types(doc)
     if not type_data:
-        forms.alert(
+        qol_ui.message(
             "No used Basic Wall or Floor types with compound structures were found in this project.",
-            title=WINDOW_TITLE,
+            WINDOW_TITLE,
         )
         return
 
     # 2. Collect materials used in their compound layers.
     material_usage = build_material_usage(doc, type_data)
     if not material_usage:
-        forms.alert(
+        qol_ui.message(
             "No assigned materials were found in the compound layers of used Basic Walls or Floors.",
-            title=WINDOW_TITLE,
+            WINDOW_TITLE,
         )
         return
 
@@ -244,29 +379,19 @@ def main():
         material_by_label[label] = material_key
 
     material_rows.sort(key=lambda row: row[0].lower())
-    selected_material_label = forms.SelectFromList.show(
-        [row[0] for row in material_rows],
-        title=WINDOW_TITLE + " - Select Material",
-        button_name="Select Material",
-        multiselect=False,
-    )
-    if not selected_material_label:
+    function_labels = [item[0] for item in FUNCTION_OPTIONS]
+
+    # 3. Pick the material and its new layer function in one Graphite window.
+    chosen = ask_material_and_function(
+        [row[0] for row in material_rows], function_labels)
+    if not chosen:
         return
+    selected_material_label = chosen["material"]
+    selected_function_label = chosen["function"]
 
     selected_material_key = material_by_label[selected_material_label]
     selected_usage = material_usage[selected_material_key]
     selected_material = selected_usage["material"]
-
-    # 3. Choose the new compound-layer function.
-    function_labels = [item[0] for item in FUNCTION_OPTIONS]
-    selected_function_label = forms.CommandSwitchWindow.show(
-        function_labels,
-        message="Choose the new function for every wall/floor layer using: {}".format(
-            selected_material.Name
-        ),
-    )
-    if not selected_function_label:
-        return
 
     function_lookup = {label: function for label, function in FUNCTION_OPTIONS}
     selected_function = function_lookup[selected_function_label]
@@ -306,21 +431,20 @@ def main():
         preview = "\n".join("• " + name for name in unique_conflicts[:12])
         if len(unique_conflicts) > 12:
             preview += "\n• ... and {} more".format(len(unique_conflicts) - 12)
-        forms.alert(
+        qol_ui.message(
             "Revit requires Membrane layers to have zero thickness.\n\n"
             "At least one matching layer using this material has a non-zero thickness, "
             "so no wall or floor types were changed.\n\nAffected types:\n{}".format(preview),
-            title=WINDOW_TITLE,
-            warn_icon=True,
+            WINDOW_TITLE,
         )
         return
 
     if not affected_type_rows:
-        forms.alert(
+        qol_ui.message(
             "No changes are required. Every layer using '{}' already has the '{}' function.".format(
                 selected_material.Name, selected_function_label
             ),
-            title=WINDOW_TITLE,
+            WINDOW_TITLE,
         )
         return
 
@@ -350,8 +474,7 @@ def main():
         type_preview,
     )
 
-    if not forms.alert(confirmation, title=WINDOW_TITLE, yes=True, no=True,
-                       warn_icon=True):
+    if not qol_ui.confirm(confirmation, WINDOW_TITLE):
         return
 
     # 4. Apply. Each type is isolated in a SubTransaction so one invalid type
@@ -396,11 +519,10 @@ def main():
 
         transaction_status = transaction.Commit()
         if transaction_status != TransactionStatus.Committed:
-            forms.alert(
+            qol_ui.message(
                 "Revit did not commit the changes. Transaction status: {}.\n\n"
                 "Please check the model and run the tool again.".format(transaction_status),
-                title=WINDOW_TITLE,
-                warn_icon=True,
+                WINDOW_TITLE,
             )
             return
 
@@ -410,12 +532,11 @@ def main():
                 transaction.RollBack()
         except Exception:
             pass
-        forms.alert(
+        qol_ui.message(
             "The operation could not be completed. Revit rolled back the transaction.\n\n{}".format(
                 error
             ),
-            title=WINDOW_TITLE,
-            warn_icon=True,
+            WINDOW_TITLE,
         )
         return
 
@@ -441,11 +562,7 @@ def main():
         if len(failed_types) > 10:
             result_lines.append("• ... and {} more".format(len(failed_types) - 10))
 
-    forms.alert(
-        "\n".join(result_lines),
-        title=WINDOW_TITLE,
-        warn_icon=bool(failed_types),
-    )
+    qol_ui.message("\n".join(result_lines), WINDOW_TITLE)
 
 
 if __name__ == "__main__":

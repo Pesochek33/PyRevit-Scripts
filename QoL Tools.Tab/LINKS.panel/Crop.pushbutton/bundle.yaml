@@ -1,0 +1,5 @@
+title: "Adjust Annotation Crop\nOffsets"
+tooltip: Set annotation crop margins for selected viewports on the active sheet.
+
+engine:
+  automate: false

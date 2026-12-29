@@ -82,17 +82,15 @@ def read_value(symbol, instances, name, getter):
 
 def collect_rows(doc, selected_ids):
     """Every model type with an editable Type Mark, placed or not."""
-    instances = {}
-    for element in FilteredElementCollector(doc).WhereElementIsNotElementType():
-        instances.setdefault(element.GetTypeId().Value, []).append(element)
-
     preselected = set()
     for eid in selected_ids:
         element = doc.GetElement(eid)
+        if element is None:
+            continue
         type_id = eid if isinstance(element, ElementType) else element.GetTypeId()
         preselected.add(type_id.Value)
 
-    rows = []
+    symbols = []
     for symbol in FilteredElementCollector(doc).WhereElementIsElementType():
         category = symbol.Category
         if category is None or category.CategoryType != CategoryType.Model:
@@ -100,6 +98,22 @@ def collect_rows(doc, selected_ids):
         param = symbol.get_Parameter(BuiltInParameter.ALL_MODEL_TYPE_MARK)
         if param is None or param.IsReadOnly:
             continue
+        symbols.append((symbol, category, param))
+
+    # Only keep instances whose type is actually listed in the window.
+    wanted = set(symbol.Id.Value for symbol, _, _ in symbols)
+    instances = {}
+    if wanted:
+        for element in FilteredElementCollector(doc).WhereElementIsNotElementType():
+            try:
+                type_key = element.GetTypeId().Value
+            except Exception:
+                continue
+            if type_key in wanted:
+                instances.setdefault(type_key, []).append(element)
+
+    rows = []
+    for symbol, category, param in symbols:
         type_name = text_of(symbol.get_Parameter(BuiltInParameter.SYMBOL_NAME_PARAM))
         rows.append({
             "symbol": symbol, "param": param, "old": text_of(param),

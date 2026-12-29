@@ -17,5 +17,7 @@ sys.path.insert(0, _qol_lib)
 import qol_ui
 import qol_wpf
 import qol_tool_guide
+importlib.reload(qol_ui)
+importlib.reload(qol_wpf)
 importlib.reload(qol_tool_guide)
 qol_tool_guide.show_guide()

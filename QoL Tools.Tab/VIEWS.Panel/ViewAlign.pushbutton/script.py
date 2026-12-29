@@ -249,6 +249,24 @@ def get_viewport_label(viewport):
         return None
 
 
+def label_offset_delta(viewport, dx, dy):
+    """Convert a sheet-space label movement to Viewport.LabelOffset axes.
+
+    LabelOffset is defined in the viewport's unrotated frame (Rotation None),
+    while GetLabelOutline() returns sheet-space coordinates. For a viewport
+    rotated 90 degrees, rotate the sheet delta back before adding it.
+    """
+    try:
+        rotation = viewport.Rotation
+        if rotation == DB.ViewportRotation.Counterclockwise:
+            return dy, -dx
+        if rotation == DB.ViewportRotation.Clockwise:
+            return -dy, dx
+    except Exception:
+        pass
+    return dx, dy
+
+
 def sort_viewports(items, mode, layout):
     """Sort according to the user's chosen order.
 
@@ -1068,6 +1086,7 @@ def main():
                 current_offset = viewport.LabelOffset
                 dx = target_left - label["left"]
                 dy = target_bottom - label["bottom"]
+                dx, dy = label_offset_delta(viewport, dx, dy)
 
                 viewport.LabelOffset = DB.XYZ(
                     current_offset.X + dx,
@@ -1103,6 +1122,8 @@ def main():
                 correction_y = target["bottom"] - actual["bottom"]
 
                 if abs(correction_x) > 0.000001 or abs(correction_y) > 0.000001:
+                    correction_x, correction_y = label_offset_delta(
+                        viewport, correction_x, correction_y)
                     offset = viewport.LabelOffset
                     viewport.LabelOffset = DB.XYZ(
                         offset.X + correction_x,

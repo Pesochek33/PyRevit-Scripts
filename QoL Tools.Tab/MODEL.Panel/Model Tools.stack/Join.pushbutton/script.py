@@ -41,7 +41,7 @@ from Autodesk.Revit.DB import (
     FilteredElementCollector, FilteredWorksetCollector, Floor, Group,
     IFailuresPreprocessor, WorksetKind,
     JoinGeometryUtils, MaterialFunctionAssignment, SubTransaction,
-    Transaction, Wall, WallKind
+    Transaction, TransactionStatus, Wall, WallKind
 )
 from System.Windows.Forms import (
     Form, Label, TextBox, Button, GroupBox, CheckBox, RadioButton, CheckedListBox,
@@ -507,18 +507,25 @@ if not opts["preview"] and to_join:
             sub.Start()
             try:
                 JoinGeometryUtils.JoinGeometry(doc, a["el"], b["el"])
-                sub.Commit()
+                status = sub.Commit()
+                if status != TransactionStatus.Committed:
+                    raise Exception("Revit did not commit the join (status: {}).".format(status))
                 joined.append((a, b, name))
             except Exception as ex:
                 try:
-                    sub.RollBack()
+                    if sub.GetStatus() == TransactionStatus.Started:
+                        sub.RollBack()
                 except Exception:
                     pass
                 reason = str(ex).strip().split("\n")[0][:160] or ex.__class__.__name__
                 failures.append((a, b, name, reason))
 
         if joined:
-            t.Commit()
+            status = t.Commit()
+            if status != TransactionStatus.Committed:
+                failures.append((None, None, "",
+                                 "Transaction did not commit (status: {}).".format(status)))
+                joined = []
         else:
             t.RollBack()
     except Exception:

@@ -144,9 +144,20 @@ def _restore_settings(saved):
 
 
 def _solid_fill_id(doc):
+    """A drafting solid fill, as required by the override pattern setters."""
+    try:
+        drafting = DB.FillPatternTarget.Drafting
+    except Exception:
+        drafting = None
     for element in DB.FilteredElementCollector(doc).OfClass(DB.FillPatternElement):
-        if element.GetFillPattern().IsSolidFill:
-            return element.Id
+        try:
+            pattern = element.GetFillPattern()
+            if not pattern.IsSolidFill:
+                continue
+            if drafting is None or pattern.Target == drafting:
+                return element.Id
+        except Exception:
+            continue
     return None
 
 
@@ -187,9 +198,16 @@ def clear(doc, view):
     transaction.Start()
     try:
         count = _restore_view(doc, view, saved)
-        transaction.Commit()
+        status = transaction.Commit()
+        if status != DB.TransactionStatus.Committed:
+            raise Exception(
+                "Revit did not commit restoring the highlights (status: {}).".format(status))
     except Exception:
-        transaction.RollBack()
+        try:
+            if transaction.GetStatus() == DB.TransactionStatus.Started:
+                transaction.RollBack()
+        except Exception:
+            pass
         raise
     del data[_key(doc, view)]
     _save(data)
@@ -226,10 +244,15 @@ def apply(doc, view, element_ids):
             highlighted_settings.SetCutLineColor(red)
             highlighted_settings.SetCutLineWeight(6)
             if fill is not None:
-                highlighted_settings.SetSurfaceForegroundPatternId(fill)
-                highlighted_settings.SetSurfaceForegroundPatternColor(red)
-                highlighted_settings.SetCutForegroundPatternId(fill)
-                highlighted_settings.SetCutForegroundPatternColor(red)
+                try:
+                    highlighted_settings.SetSurfaceForegroundPatternId(fill)
+                    highlighted_settings.SetSurfaceForegroundPatternColor(red)
+                    highlighted_settings.SetSurfaceForegroundPatternVisible(True)
+                    highlighted_settings.SetCutForegroundPatternId(fill)
+                    highlighted_settings.SetCutForegroundPatternColor(red)
+                    highlighted_settings.SetCutForegroundPatternVisible(True)
+                except Exception:
+                    pass
 
             try:
                 view.SetElementOverrides(element_id, highlighted_settings)
@@ -237,12 +260,32 @@ def apply(doc, view, element_ids):
                 continue
             saved[element.UniqueId] = original
             count += 1
-        # stored before commit: if the file cannot be written, nothing changes
+        # Stored before commit: if the file cannot be written, nothing changes.
+        key = _key(doc, view)
         data = _load()
-        data[_key(doc, view)] = saved
+        had_previous = key in data
+        previous_entry = data.get(key)
+        data[key] = saved
         _save(data)
-        transaction.Commit()
+        status = transaction.Commit()
+        if status != DB.TransactionStatus.Committed:
+            # The model kept its old overrides, so undo the saved-state change.
+            try:
+                data = _load()
+                if had_previous:
+                    data[key] = previous_entry
+                else:
+                    data.pop(key, None)
+                _save(data)
+            except Exception:
+                pass
+            raise Exception(
+                "Revit did not commit the highlight (status: {}).".format(status))
     except Exception:
-        transaction.RollBack()
+        try:
+            if transaction.GetStatus() == DB.TransactionStatus.Started:
+                transaction.RollBack()
+        except Exception:
+            pass
         raise
     return count

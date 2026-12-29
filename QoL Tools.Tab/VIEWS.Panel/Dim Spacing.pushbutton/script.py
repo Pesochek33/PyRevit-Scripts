@@ -138,7 +138,10 @@ def pick_dimensions(uidoc, doc):
         refs = uidoc.Selection.PickObjects(
             ObjectType.Element, "Select the dimensions, then press Finish")
         elements = [doc.GetElement(r) for r in refs]
-    return [e for e in elements if straight_line(e)]
+    dims = [e for e in elements if straight_line(e)]
+    rejected = sum(1 for e in elements
+                   if isinstance(e, Dimension) and straight_line(e) is None)
+    return dims, rejected
 
 
 def main():
@@ -146,7 +149,7 @@ def main():
     doc = uidoc.Document
     view = doc.ActiveView
 
-    dims = pick_dimensions(uidoc, doc)
+    dims, rejected = pick_dimensions(uidoc, doc)
     ref = uidoc.Selection.PickObject(
         ObjectType.Element, "Click the dimension that stays in place")
     base = doc.GetElement(ref)
@@ -158,7 +161,7 @@ def main():
     direction = base_line.Direction.Normalize()
     normal = view.ViewDirection.CrossProduct(direction).Normalize()
 
-    others, offsets, skipped = [], [], 0
+    others, offsets, skipped = [], [], rejected
     for dim in dims:
         if dim.Id == base.Id:
             continue
@@ -200,7 +203,7 @@ def main():
         raise
 
     if skipped or failed:
-        qol_ui.message("Skipped (not parallel or pinned): {}\nCould not move: {}".format(
+        qol_ui.message("Skipped (not linear, not parallel or pinned): {}\nCould not move: {}".format(
             skipped, failed), TITLE)
 
 

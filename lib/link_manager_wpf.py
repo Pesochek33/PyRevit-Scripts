@@ -523,28 +523,30 @@ class SourceViewPicker(_Picker):
     def __init__(self, g, window, host, initial_key):
         _Picker.__init__(self, window, host, "Source View (choose one)", "")
         self.g, self.initial_key = g, initial_key
+        # Remembered even while a search hides the row, so filtering never
+        # silently changes the chosen source view.
+        self.chosen_key = initial_key
         self.group.FindName("Actions").Visibility = Visibility.Collapsed
         self.search.TextChanged += _safe(lambda s, a: self.populate_views())
         self.box.SelectionChanged += _safe(self._selection)
 
     def selected_view(self):
-        picked = _selected(self.rows)
-        if not picked:
-            return None
-        return self.g["all_views_by_key"].get(self.view_choices[picked[0]]["key"])
+        return self.g["all_views_by_key"].get(self.chosen_key)
 
     def populate_views(self):
-        picked = _selected(self.rows)
-        wanted = self.view_choices[picked[0]]["key"] if picked else self.initial_key
+        wanted = self.chosen_key if self.chosen_key is not None else self.initial_key
         self.loading = True
         self._clear()
         self.view_choices = self._listed(self.g)
-        chosen = 0
+        chosen = -1
         for index, record in enumerate(self.view_choices):
             self._add(_words(record["label"]))
             if record["key"] == wanted:
                 chosen = index
-        if self.rows:
+        if chosen < 0 and wanted not in self.g["all_views_by_key"] and self.rows:
+            chosen = 0
+            self.chosen_key = self.view_choices[0]["key"]
+        if chosen >= 0:
             self.rows[chosen].IsSelected = True
             self.box.ScrollIntoView(self.rows[chosen])
         self.loading = False
@@ -552,6 +554,9 @@ class SourceViewPicker(_Picker):
 
     def _selection(self, sender, args):
         if not self.loading:
+            picked = _selected(self.rows)
+            if picked:
+                self.chosen_key = self.view_choices[picked[0]]["key"]
             self.g["refresh_summary"]()
 
 
@@ -613,10 +618,12 @@ def show(g):
     saved = dict((name, g.get(name)) for name in REPLACED)
     try:
         window, applied = _build(g)
+        window.ShowDialog()
     except Exception:
+        # Include a failure while showing the window: the caller falls back
+        # to the WinForms dialog and must not see WPF proxies.
         g.update(saved)
         raise
-    window.ShowDialog()
     return applied["value"]
 
 
@@ -662,7 +669,7 @@ def _build(g):
 
     def combo_changed(sender, args):
         if not g["suppress"]["link_combo"]:
-            g["refresh_summary"]()
+            g["on_link_combo_changed"]()
 
     find("LinkFilter").TextChanged += call("load_links_for_views")
     find("ViewSearch").TextChanged += call("load_link_view_control")

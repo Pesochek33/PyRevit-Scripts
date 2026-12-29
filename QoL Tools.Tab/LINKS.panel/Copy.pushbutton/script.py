@@ -63,9 +63,18 @@ def clean(name):
     return "".join("-" if c in BAD_CHARS else c for c in name).strip()
 
 
+_FAMILY_TYPES = {}
+
+
 def family_type(family):
+    cached_id = _FAMILY_TYPES.get(str(family))
+    if cached_id is not None:
+        cached = doc.GetElement(cached_id)
+        if cached is not None:
+            return cached
     for t in FilteredElementCollector(doc).OfClass(ViewFamilyType):
         if t.ViewFamily == family:
+            _FAMILY_TYPES[str(family)] = t.Id
             return t
     raise Exception("No view type in this file for " + str(family))
 
@@ -188,12 +197,13 @@ def scope_boxes(source_doc):
 def copy_scope_boxes(link_doc, tf, label, failed):
     """{linked scope box id: host scope box} for one copy of the link."""
     result = {}
+    host_boxes = dict((b.Name, b) for b in scope_boxes(doc))
     for src in scope_boxes(link_doc):
         name = clean("{} - {}".format(src.Name, label))
         tx = Transaction(doc, "Scope box " + name)
         tx.Start()
         try:
-            box = next((b for b in scope_boxes(doc) if b.Name == name), None)
+            box = host_boxes.get(name)
             if box is None:
                 ids = List[ElementId]()
                 ids.Add(src.Id)
@@ -205,6 +215,7 @@ def copy_scope_boxes(link_doc, tf, label, failed):
             place_scope_box(src, tf, box)
             if tx.Commit() != TransactionStatus.Committed:
                 raise Exception("Revit rolled the change back")
+            host_boxes[name] = box
             result[src.Id.Value] = box
         except Exception as ex:
             if tx.HasStarted() and not tx.HasEnded():
@@ -232,7 +243,8 @@ def copy_levels(link_doc, tf, label, boxes, failed):
     """{linked level id: host level}, one set of levels per building."""
     result = {}
     types = {}
-    for lv in FilteredElementCollector(doc).OfClass(Level):
+    host_levels = dict((x.Name, x) for x in FilteredElementCollector(doc).OfClass(Level))
+    for lv in host_levels.values():
         kind = doc.GetElement(lv.GetTypeId())
         types[kind.get_Parameter(BuiltInParameter.SYMBOL_NAME_PARAM).AsString()] = kind.Id
     for src in FilteredElementCollector(link_doc).OfClass(Level):
@@ -241,8 +253,7 @@ def copy_levels(link_doc, tf, label, boxes, failed):
         tx = Transaction(doc, "Level " + name)
         tx.Start()
         try:
-            level = next((x for x in FilteredElementCollector(doc).OfClass(Level)
-                          if x.Name == name), None)
+            level = host_levels.get(name)
             if level is None:
                 level = Level.Create(doc, z)
                 level.Name = name
@@ -261,6 +272,7 @@ def copy_levels(link_doc, tf, label, boxes, failed):
                 src, level, boxes, BuiltInParameter.DATUM_VOLUME_OF_INTEREST)
             if tx.Commit() != TransactionStatus.Committed:
                 raise Exception("Revit rolled the change back")
+            host_levels[name] = level
             result[src.Id.Value] = level
             if missed:
                 failed.append("Level {}: scope box not assigned".format(name))
@@ -430,11 +442,25 @@ def make_elevation(src, tf):
 # ---------------------------------------------------------------- sheets
 def owned_ids(source_doc, view):
     ids = List[ElementId]()
+    title_block_category = int(BuiltInCategory.OST_TitleBlocks)
     for el in FilteredElementCollector(source_doc, view.Id):
         if (el.OwnerViewId == view.Id and el.Category is not None
-                and not isinstance(el, (Viewport, ScheduleSheetInstance))):
+                and not isinstance(el, (Viewport, ScheduleSheetInstance))
+                and el.Category.Id.Value != title_block_category):
             ids.Add(el.Id)
     return ids
+
+
+def host_title_block_type_id():
+    """First title block type in the host, or InvalidElementId if none."""
+    try:
+        for symbol in (FilteredElementCollector(doc)
+                       .OfCategory(BuiltInCategory.OST_TitleBlocks)
+                       .WhereElementIsElementType()):
+            return symbol.Id
+    except Exception:
+        pass
+    return ElementId.InvalidElementId
 
 
 def copy_contents(link_doc, src, target):
@@ -480,9 +506,21 @@ def copy_parameters(src, target):
             q.Set(p.AsDouble())
 
 
+_VIEW_CACHE = {}
+
+
 def find_view(view_type, name):
+    key = (int(view_type), name)
+    cached = _VIEW_CACHE.get(key)
+    if cached is not None:
+        try:
+            if not cached.IsTemplate and cached.Name == name:
+                return cached
+        except Exception:
+            pass
     for v in FilteredElementCollector(doc).OfClass(View):
         if not v.IsTemplate and v.ViewType == view_type and v.Name == name:
+            _VIEW_CACHE[key] = v
             return v
     return None
 
@@ -512,6 +550,7 @@ def drafting_or_legend(link_doc, src, label, notes):
         if old.Count:
             doc.Delete(old)
     view.Name = name
+    _VIEW_CACHE[(int(view.ViewType), name)] = view
     view.Scale = src.Scale
     lost = copy_contents(link_doc, src, view)
     if lost:
@@ -552,16 +591,17 @@ def copy_link_sheets(inst, label, view_map, failed, notes):
     made, placed = 0, 0
     sheets = [s for s in FilteredElementCollector(link_doc).OfClass(ViewSheet)
               if not s.IsPlaceholder]
+    host_sheets = dict((s.SheetNumber, s) for s in FilteredElementCollector(doc).OfClass(ViewSheet))
+    title_block_type = host_title_block_type_id()
     for src in sorted(sheets, key=lambda s: s.SheetNumber):
         number = clean("{}-{}".format(prefix, src.SheetNumber))
         tx = Transaction(doc, "Sheet " + number)
         tx.Start()
         try:
-            sheet = next((s for s in FilteredElementCollector(doc).OfClass(ViewSheet)
-                          if s.SheetNumber == number), None)
+            sheet = host_sheets.get(number)
             is_new = sheet is None
             if is_new:
-                sheet = ViewSheet.Create(doc, ElementId.InvalidElementId)
+                sheet = ViewSheet.Create(doc, title_block_type)
                 sheet.Name = clean("{} - {}".format(src.Name, label))
                 lost = copy_contents(link_doc, src, sheet)
                 if lost:
@@ -588,6 +628,7 @@ def copy_link_sheets(inst, label, view_map, failed, notes):
                         number, link_doc.GetElement(item.ScheduleId).Name))
             if tx.Commit() != TransactionStatus.Committed:
                 raise Exception("Revit rolled the change back")
+            host_sheets[number] = sheet
             made += 1 if is_new else 0
             placed += count
         except Exception as ex:

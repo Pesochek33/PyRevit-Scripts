@@ -250,7 +250,8 @@ def _forget_form(form):
                     registry.pop(key, None)
                 except Exception:
                     pass
-            for registry in (_SMOOTH_BUTTONS, _LIST_HOOKED, _CONTROL_DRAW_HOOKS,
+            for registry in (_SMOOTH_BUTTONS, _LIST_CONTROL_HOOKED,
+                             _LIST_PARENT_HOOKED, _CONTROL_DRAW_HOOKS,
                              _PANEL_BORDER_HOOKS, _GROUPBOX_BORDER_HOOKS):
                 try:
                     registry.discard(key)
@@ -270,7 +271,8 @@ def _refresh_dpi_styles(form):
     """Refresh pixel-based styling after WinForms scales the form."""
     def refresh_control(control):
         if isinstance(control, WF.Button):
-            style_button(control)
+            # Keep explicit roles (approve/refuse/tab-*) across DPI changes.
+            style_button(control, _BUTTON_ROLE.get(_key(control)))
         elif isinstance(control, (WF.CheckBox, WF.RadioButton)):
             try:
                 control.FlatAppearance.BorderSize = dpi_value(control, 2)
@@ -658,7 +660,8 @@ def style_button(button, role=None):
 # ---------------------------------------------------------------------
 LIST_RADIUS = 6                 # design pixels: "a little"
 _LIST_CHILDREN = {}             # _key(parent) -> lists drawn with a rounded frame
-_LIST_HOOKED = set()
+_LIST_CONTROL_HOOKED = set()    # list controls that have resize/move handlers
+_LIST_PARENT_HOOKED = set()     # parents that paint their children's rounded rings
 
 
 def _round_list_region(control):
@@ -723,13 +726,13 @@ def _register_list(control):
         members = _LIST_CHILDREN.setdefault(_key(parent), [])
         if control not in members:
             members.append(control)
-        if _key(parent) not in _LIST_HOOKED:
-            _LIST_HOOKED.add(_key(parent))
+        if _key(parent) not in _LIST_PARENT_HOOKED:
+            _LIST_PARENT_HOOKED.add(_key(parent))
             parent.Paint += _paint_list_rings
         parent.Invalidate()
 
-    if key not in _LIST_HOOKED:
-        _LIST_HOOKED.add(key)
+    if key not in _LIST_CONTROL_HOOKED:
+        _LIST_CONTROL_HOOKED.add(key)
 
         def on_resize(sender, args):
             _round_list_region(sender)
@@ -1193,22 +1196,24 @@ def style_form(form):
     """Apply Graphite styling and DPI-aware automatic scaling to a form."""
     form.SuspendLayout()
     try:
-        # All scripted dialogs are laid out in 96-DPI design pixels.
-        # Revit owns process DPI awareness; never change it from an add-in.
-        form.AutoScaleDimensions = SD.SizeF(96.0, 96.0)
-        form.AutoScaleMode = WF.AutoScaleMode.Dpi
-    except Exception:
         try:
-            form.AutoScaleMode = getattr(WF.AutoScaleMode, "None")
+            # All scripted dialogs are laid out in 96-DPI design pixels.
+            # Revit owns process DPI awareness; never change it from an add-in.
+            form.AutoScaleDimensions = SD.SizeF(96.0, 96.0)
+            form.AutoScaleMode = WF.AutoScaleMode.Dpi
         except Exception:
-            pass
-    form.BackColor = color("bg")
-    form.ForeColor = color("text")
-    form.Font = font(9.0)
-    for child in list(form.Controls):
-        style_tree(child)
-    _remove_default_button_outline(form)
-    form.ResumeLayout(True)
+            try:
+                form.AutoScaleMode = getattr(WF.AutoScaleMode, "None")
+            except Exception:
+                pass
+        form.BackColor = color("bg")
+        form.ForeColor = color("text")
+        form.Font = font(9.0)
+        for child in list(form.Controls):
+            style_tree(child)
+        _remove_default_button_outline(form)
+    finally:
+        form.ResumeLayout(True)
     _attach_dpi_form_hooks(form)
     _dark_title_bar(form)
 

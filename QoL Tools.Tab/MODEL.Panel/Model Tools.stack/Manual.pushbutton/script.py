@@ -7,22 +7,15 @@ import sys
 import importlib
 
 
-def find_tab_root(start_path):
-    """Walk upward until the containing .tab folder is found."""
-    current = os.path.abspath(start_path)
-    while True:
-        if current.lower().endswith('.tab'):
-            return current
-        parent = os.path.dirname(current)
-        if parent == current:
-            raise RuntimeError('Could not locate the Floor Creation .tab folder.')
-        current = parent
-
-
-_tab_root = find_tab_root(os.path.dirname(__file__))
-_lib_path = os.path.join(_tab_root, 'lib')
-if _lib_path not in sys.path:
-    sys.path.insert(0, _lib_path)
+# Shared QoL Tools library lives in the "lib" folder next to "QoL Tools.Tab",
+# so walk upward until that folder is found.
+_qol_root = os.path.dirname(os.path.abspath(__file__))
+while (not os.path.isdir(os.path.join(_qol_root, "lib"))
+       and os.path.dirname(_qol_root) != _qol_root):
+    _qol_root = os.path.dirname(_qol_root)
+_qol_lib = os.path.normcase(os.path.abspath(os.path.join(_qol_root, "lib")))
+if _qol_lib not in [os.path.normcase(os.path.abspath(p or os.curdir)) for p in sys.path]:
+    sys.path.insert(0, _qol_lib)
 
 import floor_creator
 importlib.reload(floor_creator)

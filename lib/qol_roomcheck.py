@@ -14,14 +14,21 @@ def merge_runs(segments, angle_tol=1e-5):
 
     def direction(segment):
         (x0, y0), (x1, y1), _ = segment
-        length = ((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5
-        return ((x1 - x0) / length, (y1 - y0) / length)
+        dx, dy = x1 - x0, y1 - y0
+        length = (dx * dx + dy * dy) ** 0.5
+        if length <= 1e-12:
+            return None
+        return (dx / length, dy / length)
 
     def continues(a, b):
         if a is None or b is None:
             return False
-        ax, ay = direction(a)
-        bx, by = direction(b)
+        first = direction(a)
+        second = direction(b)
+        if first is None or second is None:
+            return False
+        ax, ay = first
+        bx, by = second
         return abs(ax * by - ay * bx) <= angle_tol and ax * bx + ay * by > 0
 
     # begin at a real corner so no run is cut in half
@@ -34,7 +41,7 @@ def merge_runs(segments, angle_tol=1e-5):
     runs, index = [], 0
     while index < count:
         segment = segments[(first + index) % count]
-        if segment is None:
+        if segment is None or direction(segment) is None:
             index += 1
             continue
         last = index
@@ -88,8 +95,11 @@ def flatten_recesses(segments, is_curtain, max_jog):
     """
     def line_of(segment):
         (x0, y0), (x1, y1), _ = segment
-        length = ((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5
-        return x0, y0, (x1 - x0) / length, (y1 - y0) / length, length
+        dx, dy = x1 - x0, y1 - y0
+        length = (dx * dx + dy * dy) ** 0.5
+        if length <= 1e-12:
+            return None
+        return x0, y0, dx / length, dy / length, length
 
     result = list(segments)
     count = len(result)
@@ -97,7 +107,10 @@ def flatten_recesses(segments, is_curtain, max_jog):
         segment = result[index]
         if segment is None or not is_curtain(segment[2]):
             continue
-        ux, uy = line_of(segment)[2:4]
+        line = line_of(segment)
+        if line is None:
+            continue
+        ux, uy = line[2:4]
         # the nearest parallel wall segment on either side, across a short jog
         for direction in (-1, 1):
             jogs, step = [], 1
@@ -105,7 +118,10 @@ def flatten_recesses(segments, is_curtain, max_jog):
                 other = result[(index + direction * step) % count]
                 if other is None or is_curtain(other[2]):
                     break
-                x0, y0, ox, oy, length = line_of(other)
+                other_line = line_of(other)
+                if other_line is None:
+                    break
+                x0, y0, ox, oy, length = other_line
                 if abs(ux * oy - uy * ox) < 1e-4 and ux * ox + uy * oy > 0:
                     def onto(point):
                         along = (point[0] - x0) * ox + (point[1] - y0) * oy
@@ -124,13 +140,18 @@ def flatten_recesses(segments, is_curtain, max_jog):
     for index in range(count):
         segment = result[index]
         if segment is not None and not is_curtain(segment[2]):
-            length = line_of(segment)[4]
+            line = line_of(segment)
+            if line is None:
+                continue
+            length = line[4]
             before, after = result[index - 1], result[(index + 1) % count]
             near = [n for n in (before, after) if n is not None and is_curtain(n[2])]
             if near and length <= max_jog:
-                ux, uy = line_of(segment)[2:4]
-                cx, cy = line_of(near[0])[2:4]
-                if abs(ux * cx + uy * cy) < 1e-4:      # perpendicular jog
-                    continue
+                near_line = line_of(near[0])
+                if near_line is not None:
+                    ux, uy = line[2:4]
+                    cx, cy = near_line[2:4]
+                    if abs(ux * cx + uy * cy) < 1e-4:      # perpendicular jog
+                        continue
         kept.append(segment)
     return kept

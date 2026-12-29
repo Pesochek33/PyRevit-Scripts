@@ -49,8 +49,8 @@ from Autodesk.Revit.DB import (
     FamilyInstanceReferenceType,
     FilteredElementCollector, HostObjectUtils, Line, LocationPoint, PlanarFace,
     ReferenceArray, ShellLayerType, SpatialElementBoundaryLocation,
-    SpatialElementBoundaryOptions, StorageType, Transaction, ViewPlan, ViewSection, Wall,
-    WallKind, XYZ)
+    SpatialElementBoundaryOptions, StorageType, Transaction, TransactionStatus,
+    ViewPlan, ViewSection, Wall, WallKind, XYZ)
 from Autodesk.Revit.DB import Options
 from Autodesk.Revit.DB.Architecture import Room
 from Autodesk.Revit.UI.Selection import ObjectType, ISelectionFilter
@@ -668,21 +668,33 @@ def embedded_curtain_walls():
         except Exception:
             continue
 
+    # Read each host wall's curve, direction, width and length once instead
+    # of repeating those Revit API calls for every curtain wall.
+    hosts = []
+    for host in basic:
+        try:
+            host_line = host.Location.Curve
+            hosts.append((host, host_line.GetEndPoint(0), host_line.Direction,
+                          float(host.Width), float(host_line.Length)))
+        except Exception:
+            continue
+
     result = {}
     for item in curtain:
-        line = item.Location.Curve
-        p0, p1 = line.GetEndPoint(0), line.GetEndPoint(1)
-        for host in basic:
-            host_line = host.Location.Curve
-            a, d = host_line.GetEndPoint(0), host_line.Direction
-            if abs(line.Direction.X * d.Y - line.Direction.Y * d.X) > 1e-4:
+        try:
+            line = item.Location.Curve
+            p0, p1 = line.GetEndPoint(0), line.GetEndPoint(1)
+            line_direction = line.Direction
+        except Exception:
+            continue
+        for host, a, d, width, host_length in hosts:
+            if abs(line_direction.X * d.Y - line_direction.Y * d.X) > 1e-4:
                 continue
             if abs(p0.Z - a.Z) > 30.0:                  # another storey
                 continue
             across = abs((p0.Y - a.Y) * d.X - (p0.X - a.X) * d.Y)
-            if across > host.Width / 2.0 + 50 * MM:
+            if across > width / 2.0 + 50 * MM:
                 continue
-            host_length = host_line.Length
             ends = [(p.X - a.X) * d.X + (p.Y - a.Y) * d.Y for p in (p0, p1)]
             if min(ends) >= -50 * MM and max(ends) <= host_length + 50 * MM:
                 result[idv(item.Id)] = CurtainOpening(item, host)
@@ -922,12 +934,15 @@ def create_gap_dimensions(findings):
             except Exception:
                 skip("Revit rejected this wall pair")
 
-        transaction.Commit()
+        status = transaction.Commit()
         started = False
+        if status != TransactionStatus.Committed:
+            return 0, len(findings), "Dimension transaction did not commit (status: {}).".format(status)
     except Exception as ex:
         if started:
             try:
-                transaction.RollBack()
+                if transaction.GetStatus() == TransactionStatus.Started:
+                    transaction.RollBack()
             except Exception:
                 pass
         return 0, len(findings), "Dimension transaction failed: {}".format(ex)
@@ -1016,8 +1031,11 @@ def add_dimension(view, line, first, second, expected_mm, existing):
             if dimension is None:
                 reason = "Revit did not create it"
                 continue
-            doc.Regenerate()
             value = dimension.Value
+            if value is None:
+                # Only pay for a full regeneration when Revit needs one.
+                doc.Regenerate()
+                value = dimension.Value
             if value is not None and abs(value * FT_TO_MM - expected_mm) <= 0.05:
                 if key is not None:
                     existing.add(key)
@@ -1169,9 +1187,15 @@ def create_opening_dimensions(room_results):
                     created += 1
                 else:
                     skip(reason)
-            transaction.Commit()
+            status = transaction.Commit()
+            if status != TransactionStatus.Committed:
+                raise Exception("Revit did not commit the dimensions (status: {}).".format(status))
         except Exception:
-            transaction.RollBack()
+            try:
+                if transaction.GetStatus() == TransactionStatus.Started:
+                    transaction.RollBack()
+            except Exception:
+                pass
             raise
     return created, reasons
 

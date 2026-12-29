@@ -228,7 +228,9 @@ def matches_all(tokens, text):
 
 EXCLUDED_VIEW_TYPES = set([
     "DrawingSheet", "Schedule", "ProjectBrowser", "SystemBrowser", "Internal",
-    "Undefined", "CostReport", "Legend", "DraftingView", "Report"
+    "Undefined", "CostReport", "Legend", "DraftingView", "Report",
+    "ReportSheet", "ColumnSchedule", "PanelSchedule", "LoadsReport",
+    "PresureLossReport", "SystemsAnalysisReport", "Rendering", "Walkthrough"
 ])
 
 
@@ -290,8 +292,7 @@ for key, info in link_type_info.items():
         try:
             linked_views = [
                 v for v in FilteredElementCollector(linked_doc).OfClass(View).ToElements()
-                if not v.IsTemplate
-                and v.ViewType not in (ViewType.DrawingSheet, ViewType.Schedule)]
+                if is_linkable_view(v)]
             linked_views.sort(key=lambda v: (str(v.Name).lower(), str(v.ViewType).lower()))
         except Exception:
             linked_views = []
@@ -509,20 +510,29 @@ class CheckList(object):
             orange = Color.FromArgb(255, 166, 65)
             grey = Color.FromArgb(184, 184, 184)
             box = Rectangle(x, y, size, size)
-            if state == 1:
-                event.Graphics.FillRectangle(SolidBrush(orange), box)
-            else:
-                event.Graphics.FillRectangle(SolidBrush(Color.FromArgb(42, 42, 42)), box)
+            fill = SolidBrush(orange if state == 1 else Color.FromArgb(42, 42, 42))
+            try:
+                event.Graphics.FillRectangle(fill, box)
+            finally:
+                fill.Dispose()
             pen = Pen(orange if state else grey, 1.0)
-            event.Graphics.DrawRectangle(pen, box)
+            try:
+                event.Graphics.DrawRectangle(pen, box)
+            finally:
+                pen.Dispose()
             if state == 1:
                 tick = Pen(Color.FromArgb(22, 22, 22), 2.0)
-                event.Graphics.DrawLine(tick, x + 3, y + 7, x + 6, y + 10)
-                event.Graphics.DrawLine(tick, x + 6, y + 10, x + 11, y + 4)
-                tick.Dispose()
+                try:
+                    event.Graphics.DrawLine(tick, x + 3, y + 7, x + 6, y + 10)
+                    event.Graphics.DrawLine(tick, x + 6, y + 10, x + 11, y + 4)
+                finally:
+                    tick.Dispose()
             elif state == 2:
-                event.Graphics.FillRectangle(SolidBrush(orange), x + 4, y + 4, size - 8, size - 8)
-            pen.Dispose()
+                inner = SolidBrush(orange)
+                try:
+                    event.Graphics.FillRectangle(inner, x + 4, y + 4, size - 8, size - 8)
+                finally:
+                    inner.Dispose()
         except Exception:
             pass
         return text_left
@@ -547,13 +557,15 @@ class CheckList(object):
             previous = graphics.SmoothingMode
             graphics.SmoothingMode = qol_ui.SDD2.SmoothingMode.AntiAlias
             pen = Pen(qol_ui.color("text"), float(qol_ui.dpi_value(sender, 1.5)))
-            if expanded:
-                graphics.DrawLine(pen, cx - r, cy - r / 2.0, cx, cy + r / 2.0)
-                graphics.DrawLine(pen, cx, cy + r / 2.0, cx + r, cy - r / 2.0)
-            else:
-                graphics.DrawLine(pen, cx - r / 2.0, cy - r, cx + r / 2.0, cy)
-                graphics.DrawLine(pen, cx + r / 2.0, cy, cx - r / 2.0, cy + r)
-            pen.Dispose()
+            try:
+                if expanded:
+                    graphics.DrawLine(pen, cx - r, cy - r / 2.0, cx, cy + r / 2.0)
+                    graphics.DrawLine(pen, cx, cy + r / 2.0, cx + r, cy - r / 2.0)
+                else:
+                    graphics.DrawLine(pen, cx - r / 2.0, cy - r, cx + r / 2.0, cy)
+                    graphics.DrawLine(pen, cx + r / 2.0, cy, cx - r / 2.0, cy + r)
+            finally:
+                pen.Dispose()
             graphics.SmoothingMode = previous
         except Exception:
             pass
@@ -566,19 +578,21 @@ class CheckList(object):
             bounds = event.Bounds
             mid = bounds.Y + bounds.Height // 2
             pen = Pen(qol_ui.color("muted"), 1.0)
-            if level == 0:
-                if idx < len(self.expanders) and self.expanders[idx] is True:
-                    stem_x = arrow_x + slot // 2
-                    graphics.DrawLine(pen, stem_x, mid + qol_ui.dpi_value(sender, 7),
-                                      stem_x, bounds.Bottom - 1)
-            else:
-                stem_x = (arrow_x - qol_ui.dpi_value(sender, self.TREE_INDENT)) + slot // 2
-                is_last = idx + 1 >= len(self.levels) or self.levels[idx + 1] < level
-                graphics.DrawLine(pen, stem_x, bounds.Y,
-                                  stem_x, mid if is_last else bounds.Bottom - 1)
-                graphics.DrawLine(pen, stem_x, mid,
-                                  arrow_x + slot - qol_ui.dpi_value(sender, 2), mid)
-            pen.Dispose()
+            try:
+                if level == 0:
+                    if idx < len(self.expanders) and self.expanders[idx] is True:
+                        stem_x = arrow_x + slot // 2
+                        graphics.DrawLine(pen, stem_x, mid + qol_ui.dpi_value(sender, 7),
+                                          stem_x, bounds.Bottom - 1)
+                else:
+                    stem_x = (arrow_x - qol_ui.dpi_value(sender, self.TREE_INDENT)) + slot // 2
+                    is_last = idx + 1 >= len(self.levels) or self.levels[idx + 1] < level
+                    graphics.DrawLine(pen, stem_x, bounds.Y,
+                                      stem_x, mid if is_last else bounds.Bottom - 1)
+                    graphics.DrawLine(pen, stem_x, mid,
+                                      arrow_x + slot - qol_ui.dpi_value(sender, 2), mid)
+            finally:
+                pen.Dispose()
         except Exception:
             pass
 
@@ -590,7 +604,11 @@ class CheckList(object):
             row_back = qol_ui.blend((255, 166, 65), 0.24, "field")
         else:
             row_back = qol_ui.color("field")
-        event.Graphics.FillRectangle(SolidBrush(row_back), event.Bounds)
+        row_brush = SolidBrush(row_back)
+        try:
+            event.Graphics.FillRectangle(row_brush, event.Bounds)
+        finally:
+            row_brush.Dispose()
 
         text_left = event.Bounds.X + 5
         if event.ColumnIndex == 0:
@@ -629,10 +647,12 @@ class CheckList(object):
             | TextFormatFlags.EndEllipsis)
         if selected:
             border_pen = Pen(qol_ui.color("accent"), float(qol_ui.dpi_value(sender, 2)))
-            event.Graphics.DrawRectangle(
-                border_pen, event.Bounds.X + 1, event.Bounds.Y + 1,
-                max(1, event.Bounds.Width - 3), max(1, event.Bounds.Height - 3))
-            border_pen.Dispose()
+            try:
+                event.Graphics.DrawRectangle(
+                    border_pen, event.Bounds.X + 1, event.Bounds.Y + 1,
+                    max(1, event.Bounds.Width - 3), max(1, event.Bounds.Height - 3))
+            finally:
+                border_pen.Dispose()
 
     def set_items(self, entries):
         """entries: [(text, state)] or [(text, state, level, expander)]"""
@@ -915,6 +935,9 @@ class SourceViewPicker(object):
     def __init__(self, parent, x, y, w, h, on_changed, initial_key=None):
         self.on_changed = on_changed
         self.initial_key = initial_key
+        # Remembered even while a search hides the row, so filtering never
+        # silently changes the chosen source view.
+        self.chosen_key = initial_key
         self.view_choices = []
         self.loading = False
 
@@ -945,22 +968,14 @@ class SourceViewPicker(object):
         self.view_list.Size = Size(w - s(20), h - s(62))
 
     def selected_key(self):
-        try:
-            indices = list(self.view_list.SelectedIndices)
-            if indices:
-                index = int(indices[0])
-                if 0 <= index < len(self.view_choices):
-                    return self.view_choices[index]["key"]
-        except Exception:
-            pass
-        return None
+        return self.chosen_key
 
     def selected_view(self):
         key = self.selected_key()
         return all_views_by_key.get(key) if key is not None else None
 
     def populate_views(self):
-        selected_key = self.selected_key()
+        selected_key = self.chosen_key
         if selected_key is None:
             selected_key = self.initial_key
         tokens = tokens_of(self.search.Text)
@@ -981,9 +996,10 @@ class SourceViewPicker(object):
                 widest = max(widest, 7 * len(record["label"]))
             if record["key"] == selected_key:
                 selected_index = i
-        if selected_index < 0 and shown:
+        if selected_index < 0 and shown and selected_key not in all_views_by_key:
             selected_index = 0
         if selected_index >= 0:
+            self.chosen_key = shown[selected_index]["key"]
             self.view_list.Items[selected_index].Selected = True
             self.view_list.Items[selected_index].Focused = True
             try:
@@ -996,8 +1012,17 @@ class SourceViewPicker(object):
         self.on_changed()
 
     def _selection_changed(self, sender, args):
-        if not self.loading:
-            self.on_changed()
+        if self.loading:
+            return
+        try:
+            indices = list(self.view_list.SelectedIndices)
+            if indices:
+                index = int(indices[0])
+                if 0 <= index < len(self.view_choices):
+                    self.chosen_key = self.view_choices[index]["key"]
+        except Exception:
+            pass
+        self.on_changed()
 
 
 # ---------------------------------------------------------------------
@@ -1033,11 +1058,15 @@ def make_swatch_images(size=16):
         gfx = Graphics.FromImage(bmp)
         qol_ui.set_graphics_quality(gfx, False)
         gfx.Clear(Color.Transparent)
-        gfx.FillRectangle(SolidBrush(Color.FromArgb(r, g, b)),
-                          px(1), px(2), px(13), px(12))
-        gfx.DrawRectangle(Pen(qol_ui.color("border"), max(1.0, scale)),
-                          px(1), px(2), px(13), px(12))
-        gfx.Dispose()
+        swatch = SolidBrush(Color.FromArgb(r, g, b))
+        swatch_border = Pen(qol_ui.color("border"), max(1.0, scale))
+        try:
+            gfx.FillRectangle(swatch, px(1), px(2), px(13), px(12))
+            gfx.DrawRectangle(swatch_border, px(1), px(2), px(13), px(12))
+        finally:
+            swatch.Dispose()
+            swatch_border.Dispose()
+            gfx.Dispose()
         images.Images.Add(bmp)
     return images
 
@@ -1256,6 +1285,7 @@ current_rows = []       # one dict per list row: kind = link | parent | instance
 expanded_links = set()  # link keys whose instance rows are shown
 current_link_view_choices = []
 link_label_to_key = {}
+link_combo_choice = {"key": None}    # chosen linked RVT, kept while a search hides it
 suppress = {"link_combo": False}
 
 
@@ -1324,7 +1354,7 @@ apply_button = button(form, "Apply Changes", 1060, 762, 188, 36,
 apply_button.DialogResult = DialogResult.OK
 apply_button.Font = Font("Segoe UI", 9, FontStyle.Bold)
 qol_ui.style_button(apply_button, "approve")
-form.AcceptButton = apply_button
+# Enter in a search box must not apply queued changes by accident.
 form.CancelButton = cancel_button
 
 
@@ -1464,15 +1494,30 @@ def get_current_link_view_setting(view, target_id, inherited_type_id=None):
 
 def get_desired_link_view_setting(view, target_key, target_id, record):
     queued = pending_link_views.get(element_id_value(view.Id), {})
+    type_key = element_id_value(record["id"])
     if target_key in queued:
         queued_state = queued[target_key]
         if queued_state[1] == "InheritFromType":
-            type_key = element_id_value(record["id"])
             if type_key in queued:
                 type_state = queued[type_key]
                 return (type_state[1], type_state[2])
-            return get_current_link_view_setting(view, target_id, record["id"])
+            # Inheriting means the link type's current setting, not the
+            # instance's old explicit override.
+            return get_current_link_view_setting(view, record["id"])
         return (queued_state[1], queued_state[2])
+    if target_key != type_key:
+        # An unqueued instance row follows its type unless it has its own
+        # explicit override; a queued type change is therefore inherited too.
+        has_override = False
+        try:
+            has_override = view.GetLinkOverrides(target_id) is not None
+        except Exception:
+            has_override = False
+        if not has_override:
+            if type_key in queued:
+                type_state = queued[type_key]
+                return (type_state[1], type_state[2])
+            return get_current_link_view_setting(view, record["id"])
     return get_current_link_view_setting(view, target_id, record["id"])
 
 
@@ -1980,8 +2025,7 @@ def get_selected_source():
 
 
 def get_selected_link():
-    key = link_label_to_key.get(safe_text(link_combo.SelectedItem))
-    return link_record_by_key.get(key)
+    return link_record_by_key.get(link_combo_choice["key"])
 
 
 def update_copy_controls():
@@ -1990,6 +2034,17 @@ def update_copy_controls():
         and (get_selected_link() is not None or all_links_check.Checked)
         and picker_copy is not None and picker_copy.views)
     clear_copy_button.Enabled = bool(copy_ops)
+
+
+def source_link_mode_text(source_view, link_record):
+    """Just the source view's link display mode; cheap enough for every link."""
+    try:
+        settings = source_view.GetLinkOverrides(link_record["id"])
+        if settings is not None:
+            return enum_text(settings.LinkVisibilityType)
+    except Exception:
+        pass
+    return "could not read"
 
 
 def refresh_summary():
@@ -2001,9 +2056,8 @@ def refresh_summary():
         lines = ["Every linked RVT will be copied from the source view.", "",
                  "Detected link display modes in the source view:"]
         for rec in link_records:
-            s, _ = settings_summary(source_view, rec)
             lines.append("  {}: {}".format(
-                rec["display"], enum_text(s.LinkVisibilityType) if s is not None else "could not read"))
+                rec["display"], source_link_mode_text(source_view, rec)))
         lines.append("")
         lines.append("Linked view / display mode: " +
                      ("TRANSFERRED from source." if transfer_linked_check.Checked
@@ -2017,8 +2071,7 @@ def refresh_summary():
 
 
 def populate_link_combo():
-    selected = get_selected_link()
-    selected_key = selected["key"] if selected else None
+    selected_key = link_combo_choice["key"]
     tokens = tokens_of(link_search.Text)
     suppress["link_combo"] = True
     link_combo.Items.Clear()
@@ -2030,11 +2083,23 @@ def populate_link_combo():
         link_label_to_key[record["display"]] = record["key"]
         if record["key"] == selected_key:
             chosen = i
-    if chosen < 0 and shown:
+    if chosen < 0 and shown and selected_key not in link_record_by_key:
         chosen = 0
     if chosen >= 0:
+        link_combo_choice["key"] = shown[chosen]["key"]
         link_combo.SelectedIndex = chosen
+    else:
+        link_combo.SelectedIndex = -1
     suppress["link_combo"] = False
+    refresh_summary()
+
+
+def on_link_combo_changed(sender=None, args=None):
+    if suppress["link_combo"]:
+        return
+    key = link_label_to_key.get(safe_text(link_combo.SelectedItem))
+    if key is not None:
+        link_combo_choice["key"] = key
     refresh_summary()
 
 
@@ -2134,7 +2199,7 @@ hide_all_button.Click += (lambda s, a: set_all_links(0))
 keep_checked_button.Click += on_keep_checked_only
 reset_view_button.Click += on_reset_views
 link_search.TextChanged += (lambda s, a: populate_link_combo())
-link_combo.SelectedIndexChanged += (lambda s, a: None if suppress["link_combo"] else refresh_summary())
+link_combo.SelectedIndexChanged += (lambda s, a: on_link_combo_changed())
 all_links_check.CheckedChanged += on_all_links_toggled
 transfer_linked_check.CheckedChanged += (lambda s, a: refresh_summary())
 copy_hidden_check.CheckedChanged += (lambda s, a: refresh_summary())
@@ -2218,7 +2283,7 @@ source_picker = SourceViewPicker(tab_copy, 8, 8, 600, 340, refresh_summary,
                                  initial_key=active_view_key)
 picker_copy = TargetPicker(tab_copy, 616, 8, 600, 340, update_copy_controls,
                            title="Target Views",
-                           initial_keys=[], toggle_on_text=False)
+                           initial_keys=[])
 
 picker_vis.populate_views()
 source_picker.populate_views()
@@ -2321,6 +2386,21 @@ def template_hint(view):
     return " (view has a view template)" if has_view_template(view) else ""
 
 
+def keep_target_visibility(settings, target_settings):
+    """Copy the target's display mode (and linked view) onto `settings`.
+
+    Returns the mode the target must report after the overrides are applied.
+    """
+    mode = target_settings.LinkVisibilityType
+    settings.LinkVisibilityType = mode
+    if enum_text(mode) in ("ByLinkView", "Custom"):
+        try:
+            settings.LinkedViewId = target_settings.LinkedViewId
+        except Exception:
+            pass
+    return mode
+
+
 def run_copy_op(op, copied, failed):
     source_view = all_views_by_key.get(op["source_key"])
     if source_view is None:
@@ -2348,10 +2428,15 @@ def run_copy_op(op, copied, failed):
                 if not op["transfer_linked"]:
                     current = target_view.GetLinkOverrides(record["id"])
                     if current is not None:
-                        fresh.LinkVisibilityType = current.LinkVisibilityType
-                        if current.LinkVisibilityType == LinkVisibility.ByLinkView:
-                            fresh.LinkedViewId = current.LinkedViewId
-                        expected_mode = current.LinkVisibilityType
+                        expected_mode = keep_target_visibility(fresh, current)
+                    else:
+                        # No target override means the default By Host View mode.
+                        fresh.LinkVisibilityType = LinkVisibility.ByHostView
+                        try:
+                            fresh.LinkedViewId = ElementId.InvalidElementId
+                        except Exception:
+                            pass
+                        expected_mode = LinkVisibility.ByHostView
                 target_view.SetLinkOverrides(record["id"], fresh)
                 check = target_view.GetLinkOverrides(record["id"])
                 if check is None:
@@ -2360,30 +2445,38 @@ def run_copy_op(op, copied, failed):
                     raise Exception("The target view did not keep the expected link visibility mode.")
 
                 # Also transfer explicit per-instance graphics overrides. A null
-                # source instance setting means that instance inherits the link type;
-                # remove any target instance override to reproduce that inheritance.
+                # source instance setting means that instance inherits the link type.
                 for instance in record["instances"]:
                     source_instance_settings = source_view.GetLinkOverrides(instance.Id)
                     target_instance_settings = target_view.GetLinkOverrides(instance.Id)
                     if source_instance_settings is None:
-                        if target_instance_settings is not None:
-                            target_view.RemoveLinkOverrides(instance.Id)
-                        continue
-
-                    instance_settings = source_instance_settings
-                    expected_instance_mode = instance_settings.LinkVisibilityType
-                    if not op["transfer_linked"]:
-                        # Keep the target's effective mode. If it has no explicit
-                        # instance override, that mode is inherited from the type.
-                        current_instance = target_view.GetLinkOverrides(instance.Id)
-                        current_effective = current_instance
-                        if current_effective is None:
-                            current_effective = target_view.GetLinkOverrides(record["id"])
-                        if current_effective is not None:
-                            instance_settings.LinkVisibilityType = current_effective.LinkVisibilityType
-                            if current_effective.LinkVisibilityType == LinkVisibility.ByLinkView:
-                                instance_settings.LinkedViewId = current_effective.LinkedViewId
-                            expected_instance_mode = current_effective.LinkVisibilityType
+                        if op["transfer_linked"]:
+                            # Reproduce the source by removing the target override.
+                            if target_instance_settings is not None:
+                                target_view.RemoveLinkOverrides(instance.Id)
+                            continue
+                        # The target keeps its instance display mode. Without an
+                        # instance override it already follows its link type,
+                        # whose graphics were updated above with its mode kept.
+                        if target_instance_settings is None:
+                            continue
+                        instance_settings = source_view.GetLinkOverrides(record["id"])
+                        if instance_settings is None:
+                            instance_settings = RevitLinkGraphicsSettings()
+                        expected_instance_mode = keep_target_visibility(
+                            instance_settings, target_instance_settings)
+                    else:
+                        instance_settings = source_instance_settings
+                        expected_instance_mode = instance_settings.LinkVisibilityType
+                        if not op["transfer_linked"]:
+                            # Keep the target's effective mode. If it has no explicit
+                            # instance override, that mode is inherited from the type.
+                            current_effective = target_instance_settings
+                            if current_effective is None:
+                                current_effective = target_view.GetLinkOverrides(record["id"])
+                            if current_effective is not None:
+                                expected_instance_mode = keep_target_visibility(
+                                    instance_settings, current_effective)
 
                     target_view.SetLinkOverrides(instance.Id, instance_settings)
                     instance_check = target_view.GetLinkOverrides(instance.Id)
@@ -2423,8 +2516,10 @@ else:
     vis_changed, set_changed, unchanged, skipped, errors = [], [], [], [], []
     copied, copy_failed = [], []
     t = Transaction(doc, "Link tools")
-    t.Start()
+    started_transaction = False
     try:
+        t.Start()
+        started_transaction = True
         # 1. queued transfers (the source view's current Revit state is the source)
         for op in copy_ops:
             run_copy_op(op, copied, copy_failed)
@@ -2589,10 +2684,18 @@ else:
 
         doc.Regenerate()
         t.Commit()
+        started_transaction = False
     except Exception as transaction_error:
-        t.RollBack()
-        errors.append("Transaction failed and was rolled back: {}\n{}".format(
-            transaction_error, traceback.format_exc()))
+        if started_transaction:
+            try:
+                t.RollBack()
+            except Exception:
+                pass
+            errors.append("Transaction failed and was rolled back: {}\n{}".format(
+                transaction_error, traceback.format_exc()))
+        else:
+            errors.append("Could not start the Revit transaction: {}\n{}".format(
+                transaction_error, traceback.format_exc()))
 
     lines = []
     if errors or copy_failed:

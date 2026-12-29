@@ -36,8 +36,10 @@ from Autodesk.Revit.DB import (
     FilteredElementCollector, Outline, RevitLinkInstance,
     SolidCurveIntersectionOptions,
     LinePattern, LinePatternElement, LinePatternSegment, LinePatternSegmentType,
-    BooleanOperationsUtils, BuiltInCategory, BuiltInParameter, Category, ElementId,
-    GeometryInstance, GraphicsStyleType, Line, Options, PlanarFace, Plane,
+    BooleanOperationsType, BooleanOperationsUtils, BuiltInCategory, BuiltInParameter,
+    Category, CurveLoop, ElementId,
+    GeometryCreationUtilities, GeometryInstance, GraphicsStyleType, Line, Options,
+    PlanarFace, Plane,
     ReferenceArray, Solid, SolidUtils, Transaction, Transform, ViewDetailLevel,
     ViewSection, XYZ)
 from Autodesk.Revit.DB.Architecture import (
@@ -587,16 +589,77 @@ def main():
     blockers = set()
     segment_results = []
 
+    # Collect visible obstacle solids once over the combined clearance zones
+    # instead of re-running the collectors for every segment.
+    obstacle_corners = []
+    for line, gap in zip(landings, landing_gaps):
+        obstacle_corners.extend(to_xyz((u, v - drop))
+                                for u, v in line for drop in (0, gap))
+    for line in runs:
+        obstacle_corners.extend(to_xyz((u, v - drop))
+                                for u, v in line for drop in (0, run_gap))
+    if obstacle_corners:
+        obstacle_solids = stair_solids + list(nearby_solids(obstacle_corners, options))
+    else:
+        obstacle_solids = list(stair_solids)
+
+    def zone_prism(a, b, gap):
+        """Closed solid covering the whole clearance zone, not sampled lines."""
+        length = ((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2) ** 0.5
+        if length <= 60 * MM:
+            return None
+        inset = 20 * MM
+        ux, uy = (b[0] - a[0]) / length, (b[1] - a[1]) / length
+        low_drop = 5 * MM
+        high_drop = gap - 300 * MM
+        if high_drop <= low_drop:
+            return None
+        start = (a[0] + ux * inset, a[1] + uy * inset)
+        end = (b[0] - ux * inset, b[1] - uy * inset)
+        corners = [
+            (start[0], start[1] - low_drop),
+            (end[0], end[1] - low_drop),
+            (end[0], end[1] - high_drop),
+            (start[0], start[1] - high_drop),
+        ]
+        depth = 50 * MM
+        shift = view.ViewDirection.Multiply(-depth / 2.0)
+        points = [to_xyz(p).Add(shift) for p in corners]
+        loop = CurveLoop()
+        for index in range(len(points)):
+            p, q = points[index], points[(index + 1) % len(points)]
+            if p.DistanceTo(q) > 1e-6:
+                loop.Append(Line.CreateBound(p, q))
+        if loop.NumberOfCurves() < 3:
+            return None
+        loops = List[CurveLoop]()
+        loops.Add(loop)
+        return GeometryCreationUtilities.CreateExtrusionGeometry(
+            loops, view.ViewDirection, depth)
+
     def check(detail, a, b, gap):
         try:
             probes = [Line.CreateBound(to_xyz(p), to_xyz(q))
                       for p, q in probe_lines(a, b, gap)]
             if not probes:
                 return [], "No probe lines generated for this segment."
-            corners_ = [to_xyz((u, v - drop)) for u, v in (a, b) for drop in (0, gap)]
+            zone = None
+            try:
+                zone = zone_prism(a, b, gap)
+            except Exception:
+                zone = None
             hits = set()
-            candidates = stair_solids + list(nearby_solids(corners_, options))
+            candidates = obstacle_solids
             for element_id, solid in candidates:
+                if zone is not None:
+                    try:
+                        overlap = BooleanOperationsUtils.ExecuteBooleanOperation(
+                            zone, solid, BooleanOperationsType.Intersect)
+                        if overlap is not None and overlap.Volume > 1e-9:
+                            hits.add(int(element_id))
+                        continue
+                    except Exception:
+                        pass                    # fall back to probe lines below
                 for probe in probes:
                     result = solid.IntersectWithCurve(probe, SolidCurveIntersectionOptions())
                     if result.SegmentCount > 0:
@@ -677,11 +740,19 @@ def main():
             stair_records[source_info["stair_id"]]["dimensions_expected"] += 1
 
         doc.Regenerate()
+        # Draw every hidden marker line first, regenerate once, then create
+        # all dimensions (instead of regenerating once per dimension).
+        markers = []
         for detail, end, u, v, gap, owner_stair_id in wanted:
             try:
-                # Hidden marker line on the landing / nosing to dimension from.
                 marker = draw((u - 50 * MM, v - gap), (u + 50 * MM, v - gap), invisible)
-                doc.Regenerate()
+                markers.append((detail, end, u, v, gap, owner_stair_id, marker))
+            except Exception as ex:
+                messages.append("Dimension failed: {}".format(ex))
+        if markers:
+            doc.Regenerate()
+        for detail, end, u, v, gap, owner_stair_id, marker in markers:
+            try:
                 refs = ReferenceArray()
                 refs.Append(marker.GeometryCurve.Reference)
                 curve = detail.GeometryCurve

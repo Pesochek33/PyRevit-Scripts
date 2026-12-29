@@ -610,10 +610,14 @@ def run(mode, revit):
 
     view_level = get_active_view_level(doc, active_view)
     if view_level is None:
+        qol_ui.message(
+            "Open a floor plan view of the level where the floors should be created.",
+            "Floor by Room")
         return
 
     floor_types = get_floor_types(doc)
     if not floor_types:
+        qol_ui.message("No floor types were found in this project.", "Floor by Room")
         return
 
     selected_rooms = []
@@ -687,4 +691,23 @@ def run(mode, revit):
 
     # Select every floor successfully created during this execution.
     # Any floors that failed creation are naturally omitted from the selection.
-    select_created_floors(uidoc, created)
+    if created:
+        select_created_floors(uidoc, created)
+
+    lines = ["Created {} floor(s) from {} selected room(s).".format(
+        len(created), len(rooms))]
+    problems = []
+    for error in boundary_errors:
+        problems.append("Room {}: {}".format(
+            error["RoomNumber"] or id_string(error["RoomId"]), error["Error"]))
+    for error in creation_errors:
+        problems.append("Room {}: {}".format(
+            error["RoomNumber"] or id_string(error["RoomId"]), error["Error"]))
+    if problems:
+        lines.append("")
+        lines.append("Could not create {} floor(s):".format(len(problems)))
+        for problem in problems[:20]:
+            lines.append("  - " + problem)
+        if len(problems) > 20:
+            lines.append("  ... and {} more.".format(len(problems) - 20))
+    qol_ui.message("\n".join(lines), "Floor by Room")

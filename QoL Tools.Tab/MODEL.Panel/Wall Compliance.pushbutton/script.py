@@ -45,6 +45,7 @@ from Autodesk.Revit.DB import (
     Level,
     StorageType,
     Transaction,
+    TransactionStatus,
     ViewPlan,
     Wall,
 )
@@ -1080,9 +1081,16 @@ def main():
             transaction.Start()
             try:
                 uidoc.ActiveView.IsolateElementsTemporary(id_list)
-                transaction.Commit()
+                status = transaction.Commit()
+                if status != TransactionStatus.Committed:
+                    raise Exception(
+                        "Revit did not commit the temporary isolate (status: {}).".format(status))
             except Exception:
-                transaction.RollBack()
+                try:
+                    if transaction.GetStatus() == TransactionStatus.Started:
+                        transaction.RollBack()
+                except Exception:
+                    pass
                 raise
             uidoc.RefreshActiveView()
             message = "Temporarily isolated {0} result walls in the active view.".format(

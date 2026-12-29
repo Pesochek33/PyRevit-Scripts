@@ -224,6 +224,14 @@ def ask_settings(sheet_number, items, frames, sort_viewports, title_target):
     count = len(items)
     columns = int(math.ceil(math.sqrt(count)))
     frame_names = list(frames.keys())
+    # The palette is fixed; reuse its brushes across every preview repaint.
+    brush_cache = {}
+
+    def preview_brush(rgb, alpha=255):
+        key = (tuple(rgb), alpha)
+        if key not in brush_cache:
+            brush_cache[key] = _brush(rgb, alpha)
+        return brush_cache[key]
 
     window = XamlReader.Parse(qol_wpf.themed_xaml(XAML, palette))
     qol_wpf.apply_theme(window, palette["accent"], palette["text"])
@@ -344,18 +352,18 @@ def ask_settings(sheet_number, items, frames, sort_viewports, title_target):
                     max(2.0, (b["top"] - b["bottom"]) * scale))
 
         sheet = rect(paper)
-        add_rect(sheet, stroke=_brush(palette["muted"]), width=1.5)
+        add_rect(sheet, stroke=preview_brush(palette["muted"]), width=1.5)
         add_text(frame_names[max(0, frame_box.SelectedIndex)], sheet[0] + 6, sheet[1] + 4,
                  sheet[2] - 12, palette["muted"], centred=False)
 
         for number, (item, box, tag) in enumerate(shapes, 1):
             area = rect(box)
-            add_rect(area, fill=_brush(palette["accent"], 60),
-                     stroke=_brush(palette["accent"]), width=2.0, radius=3.0)
+            add_rect(area, fill=preview_brush(palette["accent"], 60),
+                     stroke=preview_brush(palette["accent"]), width=2.0, radius=3.0)
             add_text(u"{}. {}".format(number, item["view_name"]), area[0] + 4,
                      area[1] + area[3] / 2.0 - 9, area[2] - 8, palette["text"])
             if tag is not None:
-                add_rect(rect(tag), fill=_brush(palette["muted"]))
+                add_rect(rect(tag), fill=preview_brush(palette["muted"]))
 
         # Sheet centre lines: solid green while the block sits on them.
         block = qol_layout.block_bounds(ordered, centres)
@@ -371,7 +379,7 @@ def ask_settings(sheet_number, items, frames, sort_viewports, title_target):
                 (on_y, (sheet[0] - 8, to_y(frame_cy), sheet[0] + sheet[2] + 8, to_y(frame_cy)))):
             guide = Line()
             guide.X1, guide.Y1, guide.X2, guide.Y2 = points
-            guide.Stroke = _brush(palette["accent" if hot else "muted"])
+            guide.Stroke = preview_brush(palette["accent" if hot else "muted"])
             guide.StrokeThickness = 1.5 if hot else 1.0
             if not hot:
                 dashes = DoubleCollection()

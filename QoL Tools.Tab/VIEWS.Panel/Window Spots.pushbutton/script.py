@@ -11,8 +11,8 @@ clr.AddReference("WindowsBase")
 
 from Autodesk.Revit.DB import (BuiltInCategory, BuiltInParameter, DimensionStyleType,
                               DimensionType, FamilyInstance, FilteredElementCollector,
-                              GeometryInstance, Line, Options, Solid, Transaction,
-                              Transform, ViewType)
+                              GeometryInstance, Line, Options, Solid, SubTransaction,
+                              Transaction, TransactionStatus, Transform, ViewType)
 from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectType
 
 import qol_ui
@@ -348,13 +348,13 @@ def place(doc, view, candidates, settings, vertical, span):
             bend = origin
             end = origin
 
+        sub = SubTransaction(doc)
         try:
+            sub.Start()
             spot = doc.Create.NewSpotElevation(
                 view, reference, origin, bend, end, origin, settings["leader"])
-        except Exception:
-            continue
-
-        if spot is not None:
+            if spot is None:
+                raise Exception("Revit did not create the spot elevation.")
             spot.ChangeTypeId(settings["type"])
             if settings["leader"]:
                 spot.LeaderHasShoulder = settings["shoulder"]
@@ -364,7 +364,16 @@ def place(doc, view, candidates, settings, vertical, span):
                     # by the Revit API and keep the annotation positions exact.
                     spot.LeaderShoulderPosition = bend
                     spot.LeaderEndPosition = end
+            if sub.Commit() != TransactionStatus.Committed:
+                raise Exception("Revit did not commit the spot elevation.")
             return True
+        except Exception:
+            # Discard a half-made spot and try the next candidate edge.
+            try:
+                if sub.GetStatus() == TransactionStatus.Started:
+                    sub.RollBack()
+            except Exception:
+                pass
     return False
 
 
@@ -432,9 +441,15 @@ def main():
                     placed += 1
                 else:
                     problems.append(u"{}: no edge found at {} height".format(label, name))
-        transaction.Commit()
+        status = transaction.Commit()
+        if status != TransactionStatus.Committed:
+            raise Exception("Revit did not commit the spot elevations (status: {}).".format(status))
     except Exception:
-        transaction.RollBack()
+        try:
+            if transaction.GetStatus() == TransactionStatus.Started:
+                transaction.RollBack()
+        except Exception:
+            pass
         raise
 
     text = "Placed {} spot elevation(s).".format(placed)

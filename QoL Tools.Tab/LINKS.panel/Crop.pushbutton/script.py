@@ -14,6 +14,7 @@ __doc__ = "Set annotation crop margins for selected viewports on the active shee
 import importlib
 import os
 import sys
+import uuid
 
 from pyrevit import revit, script
 
@@ -109,6 +110,10 @@ uidoc = revit.uidoc
 
 class ViewportSelectionFilter(ISelectionFilter):
     """Allow only viewport instances belonging to the active sheet."""
+
+    # Python.NET keeps generated interface types in a process-wide assembly;
+    # a unique namespace stops clashes when pyRevit runs the script again.
+    __namespace__ = "QoL.AnnotationCrop." + uuid.uuid4().hex
 
     def __init__(self, sheet_id):
         self.sheet_id = sheet_id
@@ -279,6 +284,9 @@ def apply_offsets(view, offsets):
         manager.RightAnnotationCropOffset = right
 
         if offsets["enable_crop"]:
+            # Annotation Crop can only be switched on inside an active crop region.
+            if not view.CropBoxActive:
+                view.CropBoxActive = True
             annotation_crop_parameter = view.get_Parameter(
                 BuiltInParameter.VIEWER_ANNOTATION_CROP_ACTIVE
             )

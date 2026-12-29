@@ -76,7 +76,8 @@ XAML = u"""
     <Style x:Key="Row" TargetType="ListBoxItem">
       <Setter Property="Background" Value="Transparent"/>
       <Setter Property="Foreground" Value="#D3C6AA"/>
-      <Setter Property="Margin" Value="2,1"/>
+      <!-- Leave room on the right so the overlay scrollbar never covers the row. -->
+      <Setter Property="Margin" Value="2,1,18,1"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="ListBoxItem">

@@ -307,9 +307,14 @@ class CheckList(object):
                 arrow.MouseLeftButtonDown += _safe(self._arrow(index))
                 line.Children.Add(arrow)
             glyph = Border()
-            glyph.Width = glyph.Height = 17
+            # Even size + whole-pixel 2px border keeps every tick box crisp
+            # and identical; 17 px with a 1.5 px border blurred unevenly.
+            glyph.Width = glyph.Height = 18
             glyph.CornerRadius = CornerRadius(4)
-            glyph.BorderThickness = Thickness(1.5)
+            glyph.BorderThickness = Thickness(2)
+            glyph.SnapsToDevicePixels = True
+            glyph.UseLayoutRounding = True
+            glyph.VerticalAlignment = VerticalAlignment.Center
             glyph.Margin = Thickness(0, 0, 8, 0)
             glyph.MouseLeftButtonDown += _safe(self._tick(index))
             line.Children.Add(glyph)
@@ -331,7 +336,7 @@ class CheckList(object):
         glyph.Child = None
         if state == 1:
             tick = Path()
-            tick.Data = Geometry.Parse("M 2.5,7 L 5.8,10.2 L 11.5,4")
+            tick.Data = Geometry.Parse("M 3,8 L 6.5,11.5 L 12.5,4.5")
             tick.Stroke = _brush(qol_ui.GRAPHITE["bg"])
             tick.StrokeThickness = 2
             glyph.Child = tick
